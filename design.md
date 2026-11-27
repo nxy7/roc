@@ -14853,6 +14853,24 @@ This inclusion is the whole of what widens a `Try`'s error row, and it happens
 only at a `?`: no other relation descends into the arguments of `Try`, which
 is an ordinary nominal type everywhere else in checking.
 
+A contribution with tags whose row ends in a RIGID variable, an annotation's
+`..others`, can gain no tag either, but it has a residual: the tags the
+annotation's caller chose. It is included by its heads through the same
+fresh spine, and its rigid tail then relates to the result's residual tail
+(`Check.tryReturnTailIsRigid`). Equating the whole row instead would ask the
+rigid to hold the result's other tags, so a function annotated
+`(I64 -> Try({}, [DbErr(Str), ..others])) -> Try({}, [NotFound, DbErr(Str), ..others])`
+could not `?` its callback beside its own `NotFound`, while the same function
+with both rows closed, or with the callback's row the bare `others` and the
+result `[NotFound, ..others]`, could. An annotated result includes the source
+exactly when its residual tail is that same rigid; an unannotated one takes
+the rigid as its tail, so a lambda passed to a generic function composes the
+captured callback's row with its own tags. A result whose tail is anything
+else (closed, bounded, another rigid) cannot hold the caller's tags, and the
+contribution is reported against its own type. The body's own result follows
+the same rule. `src/check/test/rigid_tail_try_composition_test.zig` pins both
+sides, and `test/cli/RigidTailTryComposition.roc` runs them on every backend.
+
 A TAGLESS open contribution into an unannotated result becomes the result's
 residual tail. The composed row's heads never flow back into it, so a
 forwarded callback's error row stays the callback's own:

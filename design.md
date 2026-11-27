@@ -16638,6 +16638,28 @@ receiver-pruned entry planted mid-build would silently truncate a later full
 walk—which is a def-order dependence, since which walk reaches a shared
 variable first depends on definition order.
 
+A scope owns the variables that have its rank once rank adjustment has run,
+which is not always the scope a literal is written in. Unifying an enclosing
+scope's variable with structure built at a boundary's rank lowers that
+structure's rank but not its children's, until rank adjustment walks them. In
+`v = |f| { k = || f(1); k() }`, `f(1)` builds a function type at `k`'s rank
+and unifies it with `f`'s, so the numeral, its argument, still has `k`'s rank
+at `k`'s boundary, though it is the argument type of `v`'s parameter and
+belongs to `v`, whose type shows it. A boundary that holds an open literal at
+its rank therefore first adjusts the ranks of what enclosing scopes reach
+(`Generalizer.adjustEscapes`, which settles nothing and quantifies nothing),
+before it relates its receivers' requirements and before each defaulting
+round. That numeral then stays open at `k`'s boundary and generalizes with
+`v`, so a caller passing a `U8 -> Str` and one passing a `U16 -> Str` both
+check:
+
+```roc
+v : (a -> b) -> b where [a.from_numeral : Numeral -> Try(a, [InvalidNumeral(Str)])]
+```
+
+A numeral nothing outside `k` reaches (`k = || f(1.to_str())`) still defaults
+to `Dec` at `k`'s boundary.
+
 When the receiver settles, ordinary static-dispatch checking discharges the
 original relation and every registered use copy independently. Normal
 unification is the only solved-graph mutation. An annotation can settle the

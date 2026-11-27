@@ -47666,6 +47666,10 @@ fn runLiteralDefaultingRounds(self: *Self, env: *Env, universe: LiteralDefaultUn
                 }
             },
             .boundary => |boundary| {
+                // The last round's commits can have unified this boundary's
+                // structure with an enclosing scope's variable, so ownership
+                // is read after adjusting again (`adjustBoundaryEscapes`).
+                try self.adjustBoundaryEscapes(env);
                 // Re-fetch the pool slice each round (commits may have grown and
                 // reallocated it) but scan only the snapshotted prefix: defaulting
                 // appends fresh default vars to this same pool entry, and those
@@ -50377,9 +50381,20 @@ fn boundaryDefaultsReceiver(self: *Self, defaulting: BoundaryDefaulting, resolve
     };
 }
 
-/// Whether this boundary's pool holds an open literal: a var still flex at
-/// this rank with literal-conversion provenance.
+/// Whether this boundary's pool holds an open literal it owns: a var still
+/// flex at this rank with literal-conversion provenance once the classes an
+/// enclosing scope reaches have that scope's rank (`adjustBoundaryEscapes`).
+/// Adjusting only lowers ranks, so a pool with no open literal at this rank
+/// before it has none after it, and is not walked.
 fn boundaryHasLiteralCandidate(self: *Self, env: *Env) Allocator.Error!bool {
+    if (!try self.poolHasOpenLiteral(env)) return false;
+    try self.adjustBoundaryEscapes(env);
+    return self.poolHasOpenLiteral(env);
+}
+
+/// Whether this boundary's pool holds a var still flex at this rank with
+/// literal-conversion provenance.
+fn poolHasOpenLiteral(self: *Self, env: *Env) Allocator.Error!bool {
     const rank = env.rank();
     self.literal_candidate_scanned_roots.clearRetainingCapacity();
     for (env.var_pool.getVarsForRank(rank)) |pool_var| {
@@ -50391,6 +50406,22 @@ fn boundaryHasLiteralCandidate(self: *Self, env: *Env) Allocator.Error!bool {
         return true;
     }
     return false;
+}
+
+/// Lower to an enclosing scope's rank each class of this boundary's pool that
+/// a variable of that scope reaches (`Generalizer.adjustEscapes`), before the
+/// boundary judges by rank which open literals it owns. Unifying an enclosing
+/// scope's variable with structure built at this rank lowers the structure's
+/// rank but not its children's until rank adjustment walks them: in
+/// `|f| { k = || f(1) ... }`, `f(1)` builds a function type at `k`'s rank and
+/// unifies it with `f`'s, so the numeral, its argument, still has `k`'s rank,
+/// though it belongs to the enclosing function, whose type shows it. Defaulted
+/// at `k`'s boundary, it would make that function's parameter take a `Dec`. A
+/// scope without a rank of its own (`pushGeneralizationScope`) shares the
+/// enclosing scope's pool, so nothing is adjusted for it.
+fn adjustBoundaryEscapes(self: *Self, env: *Env) Allocator.Error!void {
+    if (!env.var_pool.generalizesInnermostScope()) return;
+    try self.generalizer.adjustEscapes(&env.var_pool);
 }
 
 /// The reachable closure of every def root at this boundary (recursing into
@@ -50475,7 +50506,9 @@ fn defaultLiteralsAtGeneralizationBoundaryMultiRoot(
     // promote. (The global open-literal worklist is NOT usable here: a sub-def
     // checked mid-flight runs in its own env at the same numeric rank, so rank
     // alone cannot tell this def's literals from an enclosing def's.) A candidate
-    // is still flex at this rank with literal-conversion provenance.
+    // is still flex at this rank, once the classes an enclosing scope reaches
+    // have that scope's rank (`adjustBoundaryEscapes`), with literal-conversion
+    // provenance.
     const pool_vars = env.var_pool.getVarsForRank(rank);
 
     // Fast path: no open literal at this boundary, nothing to do.

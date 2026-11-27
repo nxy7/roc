@@ -2055,7 +2055,10 @@ pub const Builder = struct {
 
     /// Whether recipe `root` reads one of this worker's inputs: an input,
     /// or a descriptor of a type over its variables, which their
-    /// descriptors determine.
+    /// descriptors determine. A stored descriptor (`substitute_inputs`
+    /// false) is its producer's: its type may keep a variable its
+    /// representation does not depend on (`descWord` describes such a type
+    /// statically), and it substitutes none of this worker's inputs.
     fn readsInputs(self: *Builder, root: Tables.RecipeId) Allocator.Error!bool {
         if (self.reads_inputs.get(root)) |known| return known;
         var seen: collections.DenseMapUnmanaged(Tables.RecipeId, void) = .empty;
@@ -2075,7 +2078,7 @@ pub const Builder = struct {
             const recipe = self.recipes.get(id);
             switch (recipe) {
                 .input, .inherited, .scope_table => break :walk true,
-                .desc => |desc| if (!self.program.store.isClosed(desc.ty)) break :walk true,
+                .desc => |desc| if (desc.substitute_inputs and !self.program.store.isClosed(desc.ty)) break :walk true,
                 .args_desc, .callable, .table, .tag_index, .field_index, .update_plan, .rest_desc, .adapt_plan, .names_block => {},
             }
             operands.clearRetainingCapacity();

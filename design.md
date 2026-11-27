@@ -21345,6 +21345,13 @@ a type by its structure. A function value's table names its inputs instead:
 in a program that stores function values, each table's word past its needs
 holds its position among the program's tables, whose inputs the lowering
 kept as the static words they were filled with.
+A capture record's descriptors are kept the same way, as the words its
+maker filled it with. A capture whose type keeps a variable its representation
+does not depend on (a nominal over the maker's variable that only a function
+field mentions) has a static descriptor of that very type (`Builder.descWord`),
+so a restored descriptor may name a variable: it is its producer's, and
+substitutes no input of the body that restores it, which may have no table at
+all (`Builder.readsInputs`).
 
 Every reader restores a stored value where it reads it, so a module unit
 emits no procedure that restores a stored value for other objects: the

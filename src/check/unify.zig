@@ -696,7 +696,16 @@ const Unifier = struct {
                         return Content{ .structure = FlatType{ .fn_pure = .{ .args = func.args, .ret = func.ret } } };
                     },
                     .fn_effectful => |func| {
-                        return Content{ .structure = FlatType{ .fn_effectful = try self.funcForMerge(vars, func) } };
+                        // An effectful function's effect is decided as well,
+                        // so its formula is discharged too and the merged type
+                        // carries none. A formula one side brings (a lambda
+                        // body's callees) would otherwise hang on the other
+                        // side's class, which can be an enclosing scope's type
+                        // (an annotation every use shares), and rank
+                        // adjustment would hold those callees, and everything
+                        // they reach, at that scope's rank (design.md "Effect
+                        // Slots").
+                        return Content{ .structure = FlatType{ .fn_effectful = .{ .args = func.args, .ret = func.ret } } };
                     },
                     .fn_unbound => |func| {
                         return Content{ .structure = FlatType{ .fn_unbound = try self.funcForMerge(vars, func) } };
@@ -4399,10 +4408,11 @@ const Unifier = struct {
     }
 
     /// Preserve every directed effect dependency when two representations of
-    /// the same function type merge. Function argument and result types unify;
-    /// their effect dependencies form a union because either side may carry
-    /// body-derived information that the other side (for example an annotation)
-    /// does not contain.
+    /// the same effect-polymorphic function type merge. Function argument and
+    /// result types unify; their effect dependencies form a union because
+    /// either side may carry body-derived information that the other side
+    /// does not contain. A merged pure or effectful type carries none: its
+    /// effect is decided (`contentForMerge`).
     fn funcForMerge(self: *Self, vars: *const ResolvedVarDescs, selected: Func) std.mem.Allocator.Error!Func {
         const a_func = vars.a.desc.content.unwrapFunc() orelse return selected;
         const b_func = vars.b.desc.content.unwrapFunc() orelse return selected;

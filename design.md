@@ -1463,6 +1463,21 @@ instantiation, and imported-type copying preserve this formula, so a generic
 method helper can have independent pure and effectful uses. A pure annotation
 requires each dependency to be pure through ordinary unification; a dispatch
 that later selects an effectful implementation rejects that requirement.
+Meeting an effectful function type decides the effect as well, so a merged
+pure or effectful type carries no formula: only a function whose effect is
+still open has dependencies. The formula a lambda's body had when it finished
+checking stays with the lambda (`pending_lambda_effects`), which
+binding-name diagnostics and compile-time root rejection ask about. Kept on a
+merged effectful type, a callback's formula would hang the callback's callees
+on whatever type it met, such as the item type of a list that a function
+annotation takes, which every use of that function shares. Rank adjustment
+walks a function type's dependencies, so a function the callback captured from
+its enclosing function, and every variable that function reaches, would be
+held at the annotation's rank: the enclosing function would not generalize
+over them, and a numeral among them would be defaulted when the module is
+sealed. The `call_effect_dependencies_test.zig` tests about a callback stored
+where an effectful function is expected, and about a lambda that meets an
+effectful annotation, pin this.
 Effect dependencies do not broaden signature reachability for literal defaulting:
 they encode invoked effects, not additional parameters of the enclosing function.
 Existing instantiation substitutions take precedence over ordinary rank-based

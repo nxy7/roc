@@ -143,3 +143,26 @@ test "call effect dependencies - a number a stored effectful callback reads is n
     defer app.deinit();
     try app.assertNoErrors();
 }
+
+test "call effect dependencies - a lambda that meets an effectful annotation keeps its body's dependencies" {
+    // `a`'s body calls `b`, a member of its recursive group whose effect is
+    // still open when `a`'s lambda is checked, so the lambda's function type
+    // depends on `b` until it meets `a`'s annotation. That decides the type
+    // effectful and leaves it no dependencies; the lambda keeps its body's,
+    // so once `b` turns out effectful, `a`'s body is known to perform an
+    // effect and `a`'s name gets the warning `b`'s does.
+    var env = try TestEnv.init("Test",
+        \\e! : U64 => U64
+        \\e! = |n| n
+        \\
+        \\a : U64 => U64
+        \\a = |n| if n == 0 0 else b(n - 1)
+        \\
+        \\b = |n| {
+        \\    _x = e!(n)
+        \\    a(n)
+        \\}
+    );
+    defer env.deinit();
+    try env.assertLastDefTypeWithWarnings("U64 => U64", &.{ "Effectful Function Name", "Effectful Function Name" });
+}

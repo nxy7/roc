@@ -3237,6 +3237,13 @@ const EvidenceChain = struct {
         return null;
     }
 
+    /// The chain's frame for its owner's root scope: the owner's own
+    /// evidence, outside every generalized local function.
+    fn rootFrame(self: *const EvidenceChain) EvidenceChain {
+        return self.atScope(.{ .owner = self.scope.owner, .lexical = .root }) orelse
+            Common.invariant("evidence chain did not reach its owner's root scope");
+    }
+
     /// Whether `other` is this frame's instance of its scope: the same
     /// substitution of the scope's scheme and the same evidence vector, so
     /// the two frames bind the scope's variables identically.
@@ -53377,6 +53384,14 @@ const BodyContext = struct {
         expr_node: u32,
         field_cell: DraftTypeCell,
     ) Allocator.Error!?DraftExprId {
+        // The default is checked and scanned as a root of its own, so the
+        // nested functions in it have the root lexical scope, and it binds
+        // nothing of a generalized local function the construction is in. It
+        // lowers in the owner's root evidence frame, as a construction in the
+        // owner's own body does.
+        const previous_evidence = self.evidence;
+        self.evidence = self.evidence.rootFrame();
+        defer self.evidence = previous_evidence;
         if (moduleViewIdentityMatches(self.view, origin_hash)) {
             const default_expr = self.view.bodies.defaultExpr(expr_node) orelse
                 Common.invariant("defaulted field's default expression was not archived");

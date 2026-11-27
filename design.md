@@ -17541,7 +17541,11 @@ belongs to no procedure template). Lowering resolves those sites at
 exactly two sanctioned points. First, while materializing a default
 (the materialization context is explicit, mirroring its view/binder
 swaps—same-module materialization swaps in fresh binder state exactly
-like the foreign branch). Second, while restoring a stored function
+like the foreign branch—and its evidence: the default's sites have the
+root lexical scope, so it lowers in the owner's root evidence frame
+even when the omitting construction is inside a generalized local
+function, whose scope the default does not belong to). Second, while
+restoring a stored function
 value from the `ConstStore`: comptime finalization may store a
 default's materialized closure (a fn-typed default flowing into a
 finalized constant), so the stored nested reference

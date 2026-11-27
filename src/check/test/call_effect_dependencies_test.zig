@@ -93,3 +93,53 @@ test "call effect dependencies - an unresolved method call stays a dependency" {
     try env.assertNoErrors();
     try std.testing.expectEqual(@as(usize, 1), try effectDepCount(&env, "call_go"));
 }
+
+test "call effect dependencies - a callback stored where an effectful function is expected leaves its enclosing function generic" {
+    // The stored callback calls `f`, so its function type depends on `f`'s
+    // effect until it meets `() => Str`, the item type of `keep`'s list,
+    // which every use of `keep` shares. Meeting that type decides the
+    // callback effectful; it must not tie `f` and `n` to `keep`'s type, so
+    // `show` stays generic in them and two callers with different number
+    // types both check.
+    var env = try TestEnv.init("Test",
+        \\keep : List(() => Str) -> Str
+        \\keep = |_| "kept"
+        \\
+        \\show = |f, n| keep([|| f(n)])
+        \\
+        \\small : (U8 -> Str), U8 -> Str
+        \\small = |g, x| show(g, x)
+        \\
+        \\large : (U16 -> Str), U16 -> Str
+        \\large = |g, x| show(g, x)
+    );
+    defer env.deinit();
+    try env.assertNoErrors();
+}
+
+test "call effect dependencies - a number a stored effectful callback reads is not defaulted" {
+    // A page whose prop is an effectful getter, given a getter that reads
+    // another getter's number and calls `to_str` on it. `view!` must stay
+    // generic in that number rather than default it to `Dec` when the module
+    // is sealed, so a caller in another module can give it a `U16`.
+    var page = try TestEnv.init("Page",
+        \\page! : { kicker : () => Str } => Str
+        \\page! = |{ kicker: kicker! }| kicker!()
+        \\
+        \\view! = |{ status: status! }| {
+        \\    _missing = status!() == 404
+        \\    page!({ kicker: || "Error ${status!().to_str()}" })
+        \\}
+    );
+    defer page.deinit();
+    try page.assertNoErrors();
+
+    var app = try TestEnv.initWithImport("App",
+        \\import Page
+        \\
+        \\root! : U16 => Str
+        \\root! = |code| Page.view!({ status: || code })
+    , "Page", &page);
+    defer app.deinit();
+    try app.assertNoErrors();
+}

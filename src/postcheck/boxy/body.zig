@@ -5574,10 +5574,15 @@ pub const Builder = struct {
         const arena = self.program.arena.allocator();
         const scheme = try self.localScheme(scope_id);
         const subst = self.siteSubstitution(site);
+        // A site with no recorded instantiation shares the scope's
+        // variables, every one of them an enclosing scheme's (the checked
+        // edge instantiates the scope's literal requirements as they are),
+        // so the frame reads them where it is entered.
+        const vars: []const checked.CheckedTypeId = if (subst.len == 0) &.{} else scheme.scheme_vars;
         const context: ParamContext = .{
             .module = self.module,
             .params = self.scopeParams(scope_id),
-            .env = try types.LazySubstitution.init(arena, self.module, scheme.scheme_vars, subst, self.module, self.env, self.env),
+            .env = try types.LazySubstitution.init(arena, self.module, vars, subst, self.module, self.env, self.env),
         };
         const evidence = self.view.view.static_dispatch_plans.siteEvidence(site) orelse &.{};
         const deferred_dicts = try self.deferredDictionaries(evidence, context, scheme.dictionaries.len);

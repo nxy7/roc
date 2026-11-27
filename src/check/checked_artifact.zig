@@ -22656,6 +22656,22 @@ fn literalRequirementVariableIsBound(
     return false;
 }
 
+/// Whether the scheme `key` names, or one enclosing it, quantifies every
+/// variable of `vars`; never inside a defaulted field expression (`key`
+/// null), which no scheme encloses.
+fn literalRequirementVariablesAreBound(
+    store: *const CheckedTypeStore,
+    templates: *const CheckedProcedureTemplateTable,
+    key: anytype,
+    vars: []const CheckedTypeId,
+) bool {
+    const scheme = key orelse return false;
+    for (vars) |variable| {
+        if (!literalRequirementVariableIsBound(store, templates, scheme, store.identityOrigin(variable))) return false;
+    }
+    return true;
+}
+
 /// How the variables of a literal requirement's type stand at the edge that
 /// instantiates it (design.md "Literal Arguments").
 const LiteralRequirementInstance = enum {
@@ -23814,8 +23830,15 @@ fn publishLiteralArgumentRoots(
             if (args.items.len >= callee.obligations.len) continue;
             if (edge.subst.len != 0 and edge.subst.len != callee.vars.len) checkedArtifactInvariant("an edge's substitution differs from its callee's scheme", .{});
             // A use with no recorded instantiation of a scheme with
-            // variables instantiates nothing.
-            if (callee.vars.len != 0 and edge.subst.len == 0) continue;
+            // variables instantiates nothing, except a use of a generalized
+            // local scope whose every variable a scheme around the use
+            // quantifies: the local generalized none of its own (its
+            // scheme lists the enclosing schemes' variables its type
+            // mentions), so checking instantiated nothing at the use, which
+            // shares those variables, and the edge instantiates the scope's
+            // literal requirements as they are.
+            if (callee.vars.len != 0 and edge.subst.len == 0 and
+                !(edge.callee == .scope and literalRequirementVariablesAreBound(store, templates, edge.scope, callee.vars))) continue;
             var projector: ?*CheckedTypeStoreImportProjector = null;
             if (callee.artifact) |artifact| {
                 const slot = try projectors.getOrPut(allocator, artifact.bytes);

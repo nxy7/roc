@@ -19834,7 +19834,14 @@ is filed per strategy only because of its stored images, Stored Images).
   a value such as `main! = run!`, the edge instantiates the binding's entry wrapper, and
   `PlatformRequirementEdge.invokes` says which), a
   generalized local function's use or construction), recording the type after the edge's
-  substitution, the edge, and the callee's literal requirement index. Literal requirements are
+  substitution, the edge, and the callee's literal requirement index. A local
+  function that generalizes no variable of its own, whose scheme lists only
+  variables of the schemes around its use (`inner = |x| [other, (holder.run)(x)]`
+  inside a function of `other`), has no recorded substitution at its use,
+  because checking instantiated nothing there: the use shares those
+  variables, and its edge instantiates the local's literal requirements as
+  they are, so a polymorphic constant's instance it reads at such a variable
+  is forwarded on to the enclosing scheme. Literal requirements are
   computed to a fixpoint over the module's schemes and deduplicated by
   literal, type key, and the type's variables, so a recursive call at the same
   types adds nothing, however many roots its instantiations produce.

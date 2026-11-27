@@ -7196,7 +7196,10 @@ pub const Builder = struct {
         const args = self.edgeArgs(edge);
         if (own >= args.len) invariant("a read of a polymorphic constant has no instance argument");
         switch (args[own]) {
-            .root => |root| switch (self.view.view.compile_time_roots.root(root).payloadFor(.boxy)) {
+            // A root read at an open type is an instance decided in a weak
+            // value's body, whose worker still takes the variables the
+            // value's type keeps: its thunk produces the instance there.
+            .root => |root| if (self.program.store.isClosed(ty)) switch (self.view.view.compile_time_roots.root(root).payloadFor(.boxy)) {
                 .const_node => |node| return try self.push(.{ .restore = .{ .source = .{ .module = self.module }, .node = node, .ty = ty, .root = root } }),
                 .pending, .unevaluated, .fn_value, .discarded, .expect, .runtime => {},
             },

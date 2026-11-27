@@ -7284,6 +7284,18 @@ always crashes binds nothing (`hoist_roots.Body.valueless_binding`): its
 valueless-binding root is the one evaluation of its right-hand side, which
 reports its `dbg`, `expect` and `crash`, so it has no instances either.
 
+Nothing instantiates a weak value's entry wrapper: a read shares its one
+type, and a platform's read of the binding that satisfies a requirement
+records no edge. So no scheme quantifies a variable its type keeps, though
+the wrapper and a generalized local scope over one (a function the value
+holds) list it, and a literal requirement the value's body reaches at one,
+such as `empty` read in a platform's Model at an item type nothing fixes,
+is classified where it is reached as at a scheme that binds none:
+decided, a root at the sealed type, never forwarded to the wrapper, where
+no literal argument would reach it. Boxy still lowers the wrapper over
+those variables, so its body reads such a root at an open type through the
+root's thunk, as it reads a forwarded instance.
+
 **Polymorphic recursion cannot reach a constant at a growing type.** A use of
 a constant inside a generic function gives the constant's quantified
 variables types over the function's variables; nothing flows back, so a

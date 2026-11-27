@@ -22697,11 +22697,31 @@ fn literalRequirementInstance(
     key: anytype,
     ty: CheckedTypeId,
 ) Allocator.Error!LiteralRequirementInstance {
+    return try literalRequirementInstanceKeeping(store, orderer, templates, key, &.{}, ty);
+}
+
+/// `literalRequirementInstance` at an edge in the body of a weak value
+/// (design.md "Polymorphic Constants"), whose type keeps the variables
+/// `kept`: no scheme quantifies one of them, though the value's entry
+/// wrapper and a generalized local scope over one list it, so each is
+/// classified as a variable no scheme around the edge quantifies.
+fn literalRequirementInstanceKeeping(
+    store: *const CheckedTypeStore,
+    orderer: *CheckedIdentityOrderer,
+    templates: *const CheckedProcedureTemplateTable,
+    key: anytype,
+    kept: []const CheckedTypeId,
+    ty: CheckedTypeId,
+) Allocator.Error!LiteralRequirementInstance {
     var any_quantified = false;
     var any_unbound = false;
     for (try orderer.identityRoots(ty)) |variable| {
+        const origin = store.identityOrigin(variable);
+        const weak = for (kept) |value_var| {
+            if (store.identityOrigin(value_var) == origin) break true;
+        } else false;
         if (key) |scheme| {
-            if (literalRequirementVariableIsBound(store, templates, scheme, store.identityOrigin(variable))) {
+            if (!weak and literalRequirementVariableIsBound(store, templates, scheme, origin)) {
                 any_quantified = true;
                 continue;
             }
@@ -23014,6 +23034,10 @@ fn publishLiteralArgumentRoots(
         const body = root.hoisted_body orelse continue;
         if (body == .valueless_binding) try valueless_bindings.put(allocator, body.valueless_binding, {});
     }
+    // The entry wrappers of this module's weak values, which quantify none
+    // of the variables their types keep.
+    var weak_values = try std.DynamicBitSetUnmanaged.initEmpty(allocator, template_count);
+    defer weak_values.deinit(allocator);
     for (roots.roots.items()) |root| {
         switch (root.kind) {
             .constant => if (root.pattern.get()) |pattern| if (valueless_bindings.contains(pattern)) continue,
@@ -23031,7 +23055,18 @@ fn publishLiteralArgumentRoots(
             .def => |def_idx| def_idx,
             .expr, .statement, .hoisted, .required_binding, .literal, .literal_argument => continue,
         };
-        if (module.typeStoreConst().resolveVar(ModuleEnv.varFrom(module.def(def_idx).pattern.idx)).desc.rank != .generalized) continue;
+        if (module.typeStoreConst().resolveVar(ModuleEnv.varFrom(module.def(def_idx).pattern.idx)).desc.rank != .generalized) {
+            // Nothing instantiates a weak value's entry wrapper: a read
+            // shares its one type, and a platform's read of the binding
+            // that satisfies its requirement records no edge, so no literal
+            // argument ever reaches the wrapper. A variable its type keeps
+            // is that one type's, which no use fixes, so a literal
+            // requirement its body reaches at one is decided there.
+            if (wrappers.lookupByRoot(root.id)) |wrapper| {
+                if (wrapper.template.artifact.eql(owner_artifact)) weak_values.set(@backingInt(wrapper.template.template));
+            }
+            continue;
+        }
         const wrapper = wrappers.lookupByRoot(root.id) orelse continue;
         if (!wrapper.template.artifact.eql(owner_artifact)) continue;
         const template_index = @backingInt(wrapper.template.template);
@@ -23854,6 +23889,16 @@ fn publishLiteralArgumentRoots(
             for (callee.vars) |variable| try formals.append(allocator, if (projector) |p| try p.project(variable) else variable);
             var substitution: ?CheckedTypeSubstitution = if (edge.subst.len != 0) CheckedTypeSubstitution.init(allocator, formals.items, edge.subst) else null;
             defer if (substitution) |*s| s.deinit();
+            // In a weak value's body, the variables its type keeps are
+            // quantified by no scheme, though its entry wrapper's scheme
+            // and a generalized local scope over one (a function in the
+            // value) list them.
+            const kept: []const CheckedTypeId = if (edge.scope) |scope| blk: {
+                const owner = scope.template orelse break :blk &.{};
+                if (!weak_values.isSet(owner)) break :blk &.{};
+                const template = templates.templates.items()[owner];
+                break :blk templates.scheme_vars_pool.items()[template.scheme_vars.start..][0..template.scheme_vars.len];
+            } else &.{};
             var j: u32 = @intCast(args.items.len);
             // A self-recursive edge appends to the list it instantiates.
             while (j < liveObligations(callee, &scope_states).len) : (j += 1) {
@@ -23864,7 +23909,7 @@ fn publishLiteralArgumentRoots(
                 // whose every variable is decided at the edge: its root
                 // converts the literal at the type those variables seal to.
                 const instance: ?LiteralRequirementInstance = if (try store.rootContainsIdentityVariables(instantiated))
-                    try literalRequirementInstance(store, &identity_orderer, templates, edge.scope, instantiated)
+                    try literalRequirementInstanceKeeping(store, &identity_orderer, templates, edge.scope, kept, instantiated)
                 else
                     null;
                 const constant_instance = obligation.site.kind == .constant_instance;

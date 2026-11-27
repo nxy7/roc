@@ -1414,6 +1414,11 @@ merged_method_obligations: std.AutoHashMapUnmanaged(Var, MergedMethodObligation)
 /// The definitions each merged method obligation's boundary generalized
 /// (`MergedMethodObligation.definitions`), retired when the obligation fails.
 merged_method_definitions: std.ArrayListUnmanaged(BoundaryDefinition) = .empty,
+/// The where clauses whose requirement of a method an annotation could not
+/// relate to its earlier requirement of that method on the same variable
+/// (`stepRigidAnnoGen`): the method conflict is reported there, and an
+/// annotation holding one is erroneous (`generateAnnotationType`).
+annotation_method_conflicts: collections.DenseMapUnmanaged(CIR.WhereClause.Idx, void) = .empty,
 /// Nested-scheme templates a generalization boundary replaced on their
 /// receiver with the live requirement their uses' copies were related into
 /// (`replaceNestedTemplatesAtBoundary`), identified with it once checking has
@@ -2233,6 +2238,7 @@ pub const state_inventory = state_discipline.inventory(Self, .{
     .where_method_use_record_by_fn_var = .keyed,
     .merged_method_obligations = .keyed,
     .merged_method_definitions = .keyed,
+    .annotation_method_conflicts = .keyed,
     .replaced_templates = .keyed,
     .nested_template_links = .keyed,
     .dispatch_derivations = .keyed,
@@ -26432,12 +26438,16 @@ fn generateAnnotationType(self: *Self, annotation_idx: CIR.Annotation.Idx, env: 
     // importers, which read this module's annotations) can refuse to relate
     // anything to it. A where clause's method signature is part of the type
     // the annotation generates, so an error there makes the annotation
-    // erroneous too.
+    // erroneous too, and so do two requirements of one method that cannot be
+    // one: the variable keeps the first, and the second's type is erroneous
+    // where no walk of the annotation reaches it (a where alias's requirement
+    // is a copy of the alias's).
     const erroneous = blk: {
         self.closed_walk_seen.beginTraversal();
         defer self.closed_walk_seen.endTraversal();
         break :blk try self.varContainsError(annotation_var, &self.closed_walk_seen) or
-            try self.whereSignaturesContainError(annotation.where);
+            try self.whereSignaturesContainError(annotation.where) or
+            self.annotationHasMethodConflict(annotation_idx);
     };
     if (erroneous) self.cir.store.markAnnotationErroneous(annotation_idx);
 }
@@ -26454,6 +26464,16 @@ fn whereSignaturesContainError(self: *Self, where: ?CIR.WhereClause.Span) Alloca
             .w_malformed => continue,
         };
         if (try self.varContainsError(ModuleEnv.varFrom(generated), &self.closed_walk_seen)) return true;
+    }
+    return false;
+}
+
+/// Whether the where clause of `annotation_idx` asks one type for two
+/// requirements of one method that could not be one (`annotation_method_conflicts`).
+fn annotationHasMethodConflict(self: *const Self, annotation_idx: CIR.Annotation.Idx) bool {
+    const where_span = self.cir.store.getAnnotation(annotation_idx).where orelse return false;
+    for (self.cir.store.sliceWhereClauses(where_span)) |where_idx| {
+        if (self.annotation_method_conflicts.contains(where_idx)) return true;
     }
     return false;
 }
@@ -30032,12 +30052,15 @@ fn stepRigidAnnoGen(self: *Self, frame: *AnnoGenFrame, rigid: std.meta.fieldInfo
             const representative = constraint_representatives.getOrPutAssumeCapacity(scratch_constraint.constraint.fn_name);
             if (representative.found_existing) {
                 const representative_constraint = self.scratch_static_dispatch_constraints.items.items[representative.value_ptr.*];
-                _ = try self.runUnify(representative_constraint.constraint.fn_var, scratch_constraint.constraint.fn_var, env, &.{
+                const related = try self.runUnify(representative_constraint.constraint.fn_var, scratch_constraint.constraint.fn_var, env, &.{
                     .method_requirements = .{
                         .method_name = scratch_constraint.constraint.fn_name,
                         .receiver = anno_var,
                     },
                 });
+                // No type has two methods of one name: the relation reported
+                // the method conflict, and the annotation is erroneous.
+                if (related.isProblem()) try self.annotation_method_conflicts.put(self.gpa, scratch_constraint.where_clause, {});
                 continue;
             }
 

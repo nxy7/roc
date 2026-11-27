@@ -1850,6 +1850,13 @@ checker recovery. The recovery rules:
   procedure bindings, in every module that imports it. Poisoning the receiver
   alone would leave a lambda whose parameter type is erroneous, which
   post-check lowering instantiates.
+- An annotation whose where clause declares two requirements of one method
+  that cannot be one is erroneous, as one whose where clause holds an
+  erroneous signature is: its variable keeps the requirement it declared
+  first, and the second's type is erroneous, so a use whose type meets the
+  first would otherwise check and reach a requirement post-check lowering
+  cannot lower. Every use of the definition is erroneous at the use, in this
+  module and in every module that imports it.
 - An uninitialized `var` whose annotation contains an error binds nothing:
   its binders are erroneous and the declaration is a runtime error.
 - An expression statement whose expression's checked type contains an error
@@ -24512,7 +24519,9 @@ retired: the receiver belongs to the type they share, so none of them has a
 type to run under (Every Rejection Is Explicit Recovery). When relating the
 requirements defers checks onto the types it related, a deferred check that
 later fails is that same mismatch and retires the same definitions. An annotation that declares two such requirements
-is the same mismatch, reported at the second requirement. A requirement a
+is the same mismatch, reported at the second requirement, and makes the
+annotation erroneous (`annotation_method_conflicts`): its variable keeps the
+first requirement, and the second requirement's type is erroneous. A requirement a
 use copies out of a definition's type fails at that use, not inside the
 definition: its report shows the code in the definition that introduced it,
 and, when its type shares a variable with a requirement this boundary related

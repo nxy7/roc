@@ -1755,6 +1755,11 @@ scheme_relation_reachable_vars: collections.EpochBitSet(Var, .insertion),
 /// closure of the def root(s) being generalized (constraint-signature edges
 /// included).
 boundary_reachable_vars: collections.EpochBitSet(Var, .unlisted),
+/// Scratch for `releaseGroupMemberLiterals`: the open literals a recursive
+/// group's boundary defaults though `boundary_reachable_vars` holds them,
+/// each with the interface of the member whose body holds it, which its
+/// default's leak check reads instead (`boundaryDefaultLeaksIntoSignature`).
+boundary_released_literals: std.AutoHashMapUnmanaged(Var, Var) = .empty,
 /// Scratch for `boundaryDefaultLeaksIntoSignature`: closure of one boundary
 /// literal's constraint signatures, intersected with
 /// `boundary_reachable_vars` to detect interface leaks.
@@ -2332,6 +2337,7 @@ pub const state_inventory = state_discipline.inventory(Self, .{
     .scheme_relation_reachability = .scratch,
     .scheme_relation_reachable_vars = .scratch,
     .boundary_reachable_vars = .scratch,
+    .boundary_released_literals = .scratch,
     .boundary_leak_vars = .scratch,
     .literal_defaulting_open_roots = .scratch,
     .literal_defaulting_seen_roots = .scratch,
@@ -24841,11 +24847,19 @@ const GroupActivity = struct {
     /// The group's generalization-boundary roots, taken from
     /// `group_roots_pool` and returned to it when the group is done.
     member_roots: std.ArrayList(BoundaryRoot) = .empty,
+    /// Where each member's open literals start in `open_literal_vars`, in
+    /// `scc.defs` order, then where the last member's end: the literals each
+    /// member's body holds, which the group's boundary judges by that
+    /// member's own type (`releaseGroupMemberLiterals`).
+    member_literals: std.ArrayList(u32) = .empty,
 };
 
-/// Return a group's boundary roots to the pool. The pool is only capacity,
-/// so a list it cannot take is freed instead.
+/// Return a group's boundary roots to the pool, and free its members'
+/// literal starts. The pool is only capacity, so a list it cannot take is
+/// freed instead.
 fn releaseGroupRoots(self: *Self, state: *GroupActivity) void {
+    state.member_literals.deinit(self.gpa);
+    state.member_literals = .empty;
     var roots = state.member_roots;
     state.member_roots = .empty;
     if (roots.capacity == 0) return;
@@ -24877,6 +24891,8 @@ fn stepGroup(self: *Self, state: *GroupActivity, env: *Env) std.mem.Allocator.Er
                 std.debug.assert(self.suppress_generalize_expr == null);
                 std.debug.assert(env.rank() == state.frame_rank);
             }
+            // Where this member's literals start, or the last one's end.
+            try state.member_literals.append(self.gpa, @intCast(self.open_literal_vars.items.len));
             if (state.member_index < scc.defs.len) {
                 const member_def_idx = scc.defs[state.member_index];
                 state.member_index += 1;
@@ -24918,7 +24934,8 @@ fn stepGroup(self: *Self, state: *GroupActivity, env: *Env) std.mem.Allocator.Er
             // defaulting, so the boundary decides none of them.
             try self.keepWeakGroupMembersWeak(scc.defs, env);
             state.stage = .boundary;
-            return .{ .push = .{ .boundary = .{ .roots = state.member_roots.items } } };
+            std.debug.assert(state.member_literals.items.len == scc.defs.len + 1);
+            return .{ .push = .{ .boundary = .{ .roots = state.member_roots.items, .member_literals = state.member_literals.items } } };
         },
         .boundary => {
             try self.finishRecursiveGroupBoundary(scc.defs, state.member_roots.items, env);
@@ -25103,6 +25120,9 @@ const BoundaryActivity = struct {
     /// Borrowed from the activity that pushed this one, which stays
     /// suspended until this one completes.
     roots: []const BoundaryRoot,
+    /// A recursive group's `GroupActivity.member_literals`, borrowed the same
+    /// way; empty for any other boundary.
+    member_literals: []const u32 = &.{},
     stage: enum { start, targets_resolved, replayed_before_capture, replayed_after_capture } = .start,
     owns_fixpoint: bool = false,
     pending_before: usize = 0,
@@ -25131,7 +25151,7 @@ fn stepBoundary(self: *Self, state: *BoundaryActivity, input: ?CheckActivityResu
         },
         .replayed_before_capture => {
             state.replayed_before_capture = input.?.replayedAny();
-            try self.defaultLiteralsAtGeneralizationBoundaryMultiRoot(state.roots, env);
+            try self.defaultLiteralsAtGeneralizationBoundaryMultiRoot(state.roots, state.member_literals, env);
             state.stage = .replayed_after_capture;
             return .{ .push = .{ .predeclared_uses = .{ .current_boundary_captured = true } } };
         },
@@ -47687,7 +47707,7 @@ fn runLiteralDefaultingRounds(self: *Self, env: *Env, universe: LiteralDefaultUn
                     // signature-reachable too, so its literal also stays open; the
                     // thunk simply generalizes as a polymorphic function (see
                     // `reportPolymorphicTopLevelValues`).
-                    if (self.boundary_reachable_vars.contains(resolved.var_)) continue;
+                    if (self.boundaryProtects(resolved.var_)) continue;
                     const gop = try self.literal_defaulting_seen_roots.getOrPut(resolved.var_);
                     if (gop.found_existing) continue;
                     try self.literal_defaulting_open_roots.append(self.gpa, resolved.var_);
@@ -47969,6 +47989,14 @@ fn boundaryDefaultLeaksIntoSignature(self: *Self, literal_var: Var) std.mem.Allo
         }
     }
 
+    // A literal a recursive group's boundary released is judged by the
+    // interface of the member whose body holds it, as that member's boundary
+    // of its own would judge it (`releaseGroupMemberLiterals`).
+    var member_reach = self.reach_marks.acquire();
+    defer self.reach_marks.release(&member_reach);
+    const member_interface = self.boundary_released_literals.get(resolved.var_);
+    if (member_interface) |interface| try self.collectReachableVars(interface, &member_reach);
+
     var leak_iter = self.boundary_leak_vars.keyIterator();
     leak: while (leak_iter.next()) |leak_var| {
         // The default decides the literal's own type and discharges each of
@@ -47982,7 +48010,11 @@ fn boundaryDefaultLeaksIntoSignature(self: *Self, literal_var: Var) std.mem.Allo
             if (self.types.resolveVar(constraint.fn_var).var_ == leak_var.*) continue :leak;
         }
         if (self.isReceiverCopyCallable(resolved.var_, leak_var.*)) continue;
-        if (self.boundary_reachable_vars.contains(leak_var.*)) return true;
+        const in_interface = if (member_interface != null)
+            member_reach.contains(leak_var.*)
+        else
+            self.boundary_reachable_vars.contains(leak_var.*);
+        if (in_interface) return true;
     }
     return false;
 }
@@ -48049,7 +48081,7 @@ fn defaultLiteralsAtGeneralizationBoundary(
     root: BoundaryRoot,
     env: *Env,
 ) std.mem.Allocator.Error!void {
-    try self.defaultLiteralsAtGeneralizationBoundaryMultiRoot(&.{root}, env);
+    try self.defaultLiteralsAtGeneralizationBoundaryMultiRoot(&.{root}, &.{}, env);
 }
 
 fn ensureTypeScheme(self: *Self, root_var: Var, capture_rank: Rank) Allocator.Error!usize {
@@ -50376,7 +50408,7 @@ fn boundaryDefaultsReceiver(self: *Self, defaulting: BoundaryDefaulting, resolve
     return switch (defaulting) {
         .none => false,
         .gated => resolved.desc.rank == rank and
-            !self.boundary_reachable_vars.contains(resolved.var_) and
+            !self.boundaryProtects(resolved.var_) and
             self.varLiteralKind(resolved.var_) != null,
     };
 }
@@ -50431,9 +50463,11 @@ fn adjustBoundaryEscapes(self: *Self, env: *Env) Allocator.Error!void {
 /// same protection set. Recursive references need no special seeding: the
 /// binding-group recursion rule unifies them with the member's in-flight type
 /// immediately, so a literal constrained through a recursive call is already
-/// reachable from the member's root.
-fn collectBoundaryReachableVars(self: *Self, roots: []const BoundaryRoot) std.mem.Allocator.Error!void {
+/// reachable from the member's root. A literal one member's body holds is
+/// still judged by that member's own type (`releaseGroupMemberLiterals`).
+fn collectBoundaryReachableVars(self: *Self, roots: []const BoundaryRoot, member_literals: []const u32, rank: Rank) std.mem.Allocator.Error!void {
     self.boundary_reachable_vars.clearRetainingCapacity();
+    self.boundary_released_literals.clearRetainingCapacity();
     for (roots) |root| {
         try self.collectReachableVars(root.interface, &self.boundary_reachable_vars);
     }
@@ -50446,6 +50480,60 @@ fn collectBoundaryReachableVars(self: *Self, roots: []const BoundaryRoot) std.me
     while (relation_iter.next()) |var_| {
         try self.boundary_reachable_vars.insert(var_.*);
     }
+    try self.releaseGroupMemberLiterals(roots, member_literals, rank);
+}
+
+/// At a recursive group's boundary, release from the protection set every
+/// open literal of this rank that a member's body holds and that member's own
+/// type does not reach, though another member's does, recording the member's
+/// interface for the leak check (`boundary_released_literals`). In-group
+/// references are monomorphic, so a numeral a member passes to another
+/// member's parameter has that parameter's type:
+///
+///     holder = |input| again(input, 0)
+///     again = |input, extra| { _ = holder; _ = extra + extra; input }
+///
+/// `again`'s type shows the numeral and `holder`'s doesn't. Quantified with
+/// the group, it would be a variable of `holder`'s scheme that no use of
+/// `holder` determines, so the program fails at run time when `holder`
+/// converts it. It is ambiguous for `holder` (Haskell Report §4.3.4, which
+/// judges a binding group's ambiguity by each binding's own type), so the
+/// boundary defaults it, as a member's boundary of its own would, and `again`
+/// takes a `Dec`. A literal some relation of the roots' schemes reaches stays
+/// protected.
+fn releaseGroupMemberLiterals(self: *Self, roots: []const BoundaryRoot, member_literals: []const u32, rank: Rank) std.mem.Allocator.Error!void {
+    if (member_literals.len == 0) return;
+    // The group's members were checked one after another, and the list only
+    // grows outside a probe.
+    std.debug.assert(member_literals.len == roots.len + 1);
+    std.debug.assert(member_literals[roots.len] <= self.open_literal_vars.items.len);
+    var own_reach = self.reach_marks.acquire();
+    defer self.reach_marks.release(&own_reach);
+    for (roots, 0..) |root, member| {
+        var own_reach_collected = false;
+        for (self.open_literal_vars.items[member_literals[member]..member_literals[member + 1]]) |literal_var| {
+            const resolved = self.types.resolveVar(literal_var);
+            if (resolved.desc.content != .flex) continue;
+            if (resolved.desc.rank != rank) continue;
+            if (self.varLiteralKind(resolved.var_) == null) continue;
+            if (!self.boundary_reachable_vars.contains(resolved.var_)) continue;
+            if (self.scheme_relation_reachable_vars.contains(resolved.var_)) continue;
+            if (!own_reach_collected) {
+                own_reach.clearRetainingCapacity();
+                try self.collectReachableVars(root.interface, &own_reach);
+                own_reach_collected = true;
+            }
+            if (own_reach.contains(resolved.var_)) continue;
+            try self.boundary_released_literals.put(self.gpa, resolved.var_, root.interface);
+        }
+    }
+}
+
+/// Whether this boundary's protection set keeps `var_` open: a root's
+/// interface reaches it, and no member of a recursive group released it
+/// (`releaseGroupMemberLiterals`).
+fn boundaryProtects(self: *const Self, var_: Var) bool {
+    return self.boundary_reachable_vars.contains(var_) and !self.boundary_released_literals.contains(var_);
 }
 
 /// Relate the requirements this boundary generalizes: each receiver's
@@ -50459,13 +50547,13 @@ fn collectBoundaryReachableVars(self: *Self, roots: []const BoundaryRoot) std.me
 /// part reachable, so the protection set is recollected and the pool
 /// revisited until a pass relates no new interpolation. Returns whether any
 /// same-method requirements were related.
-fn relateBoundaryRequirements(self: *Self, roots: []const BoundaryRoot, env: *Env) std.mem.Allocator.Error!bool {
+fn relateBoundaryRequirements(self: *Self, roots: []const BoundaryRoot, member_literals: []const u32, env: *Env) std.mem.Allocator.Error!bool {
     const defaulting: BoundaryDefaulting = if (try self.boundaryHasLiteralCandidate(env)) .gated else .none;
     var related_interpolations: std.AutoHashMapUnmanaged(Var, void) = .empty;
     defer related_interpolations.deinit(self.gpa);
     var related_methods = false;
     while (true) {
-        if (defaulting == .gated) try self.collectBoundaryReachableVars(roots);
+        if (defaulting == .gated) try self.collectBoundaryReachableVars(roots, member_literals, env.rank());
         if (try self.relateSameMethodRequirementsAtBoundary(roots, defaulting, env)) related_methods = true;
         if (!try self.relateUndischargedInterpolationParts(defaulting, &related_interpolations, env)) return related_methods;
         if (defaulting == .none) return related_methods;
@@ -50475,10 +50563,12 @@ fn relateBoundaryRequirements(self: *Self, roots: []const BoundaryRoot, env: *En
 /// `defaultLiteralsAtGeneralizationBoundary` for a whole binding group: the
 /// reachable protection set is seeded from every member's root, so a literal
 /// reachable from any member's signature stays open across the shared
-/// boundary.
+/// boundary, unless a member whose signature doesn't reach it holds it
+/// (`member_literals`, `releaseGroupMemberLiterals`).
 fn defaultLiteralsAtGeneralizationBoundaryMultiRoot(
     self: *Self,
     roots: []const BoundaryRoot,
+    member_literals: []const u32,
     env: *Env,
 ) std.mem.Allocator.Error!void {
     const rank = env.rank();
@@ -50493,7 +50583,7 @@ fn defaultLiteralsAtGeneralizationBoundaryMultiRoot(
     // even when this boundary has no literal candidates of its own.
     try self.captureSchemeDispatchRequirements(roots, env, &boundary_codecs);
 
-    if (try self.relateBoundaryRequirements(roots, env)) {
+    if (try self.relateBoundaryRequirements(roots, member_literals, env)) {
         try self.checkStaticDispatchConstraints(env, false);
         try self.checkAllConstraints(env);
     }
@@ -50526,7 +50616,7 @@ fn defaultLiteralsAtGeneralizationBoundaryMultiRoot(
 
     // Capture can add scheme requirement relations, so the protection set is
     // collected again for defaulting.
-    try self.collectBoundaryReachableVars(roots);
+    try self.collectBoundaryReachableVars(roots, member_literals, rank);
 
     // Default every unreachable candidate through the shared component machinery—
     // identical to `finalizeLiteralDefaults` except for the candidate universe

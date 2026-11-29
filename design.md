@@ -16672,6 +16672,39 @@ v : (a -> b) -> b where [a.from_numeral : Numeral -> Try(a, [InvalidNumeral(Str)
 A numeral nothing outside `k` reaches (`k = || f(1.to_str())`) still defaults
 to `Dec` at `k`'s boundary.
 
+The enclosing scope can be a recursive group's shared frame, whose members
+read one another at their own in-flight types (the ML binding-group rule). A
+numeral one member passes to another member's parameter then has that
+parameter's type, and the group's roots reach it through that member's type
+alone:
+
+```roc
+wrap = |input| {
+    k = || again(input, 0)
+    k()
+}
+
+again = |input, extra| {
+    _ = wrap
+    _ = extra + extra
+    input
+}
+```
+
+The numeral is `again`'s `extra`, which `again`'s type shows and `wrap`'s
+does not. Quantified with the group, it would be a variable of `wrap`'s scheme
+that no use of `wrap` determines, and converting it would fail at run time. So
+the group's boundary judges an open literal its roots reach by the type of the
+member whose body holds it (the literals recorded while that member was
+checked): one that member's type does not reach is ambiguous for it, as the
+Haskell Report (§4.3.4) judges each binding of a group by its own type, and the
+boundary defaults it, as a boundary of that member's own would. Here `again` is
+`a, Dec -> a`. The same holds for a numeral in the member's own body
+(`wrap = |input| again(input, 0)`), in either order of the members, and for a
+constant's closure (`holder = { run: |input| again(input, 0) }`). The default's
+LITERAL DEFAULTED check reads that member's interface, and a literal a relation
+of the roots' schemes reaches stays protected.
+
 When the receiver settles, ordinary static-dispatch checking discharges the
 original relation and every registered use copy independently. Normal
 unification is the only solved-graph mutation. An annotation can settle the

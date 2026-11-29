@@ -158,6 +158,7 @@ test "check tests" {
     std.testing.refAllDecls(@import("test/closed_method_call_test.zig"));
     std.testing.refAllDecls(@import("test/deferred_literal_test.zig"));
     std.testing.refAllDecls(@import("test/nested_lambda_literal_test.zig"));
+    std.testing.refAllDecls(@import("test/recursive_group_literal_test.zig"));
     std.testing.refAllDecls(@import("test/literal_typing_rule_test.zig"));
     std.testing.refAllDecls(@import("test/issue_11245_test.zig"));
     std.testing.refAllDecls(@import("test/issue_11587_test.zig"));

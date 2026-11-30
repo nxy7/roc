@@ -11825,6 +11825,135 @@ test "canonicalized module cache entry survives a change to an imported module" 
     try std.testing.expect(second.build.cache_misses > 0);
 }
 
+/// An app whose `Cell` shows one record field through `Lib.show` three
+/// times: `show`'s where clause chains two methods, so each use after the
+/// first defers copying its requirement callables until the drain links them.
+/// The three uses share one queued receiver, the field's type.
+fn writeDeferredCallablesFixture(
+    tmp_dir: *std.testing.TmpDir,
+    sub_dir: []const u8,
+    lib_source: []const u8,
+) (std.Io.Dir.CreateDirPathError || std.Io.Dir.WriteFileError || std.Io.Writer.Error)!void {
+    var path_buf: [256]u8 = undefined;
+    var writer = std.Io.Writer.fixed(&path_buf);
+    try writer.print("{s}/app/.roc_echo_platform", .{sub_dir});
+    try tmp_dir.dir.createDirPath(std.testing.io, writer.buffered());
+
+    const files = [_]struct { rel: []const u8, data: []const u8 }{
+        .{ .rel = "app/main.roc", .data =
+        \\app [main!] { pf: platform "./.roc_echo_platform/main.roc" }
+        \\
+        \\import pf.Echo
+        \\import Cell
+        \\import Lib
+        \\
+        \\main! = |_args| {
+        \\    Echo.line!(Lib.render(Cell.view({ cell: { text: "x", code: False, utc: False, href: "" } })))
+        \\    Ok({})
+        \\}
+        },
+        .{ .rel = "app/Cell.roc", .data =
+        \\import Lib
+        \\
+        \\Cell := [].{
+        \\    view : { cell : { text : Str, code : Bool, utc : Bool, href : Str } } -> Lib
+        \\    view = |{ cell }| {
+        \\        shown =
+        \\            if cell.code {
+        \\                Lib.show(cell.text)
+        \\            } else if cell.utc {
+        \\                Lib.show(cell.text)
+        \\            } else {
+        \\                Lib.show(cell.text)
+        \\            }
+        \\        if cell.href.is_empty() shown else Lib.text("x")
+        \\    }
+        \\}
+        },
+        .{ .rel = "app/Lib.roc", .data = lib_source },
+        .{ .rel = "app/.roc_echo_platform/main.roc", .data = echo_platform_root_source },
+        .{ .rel = "app/.roc_echo_platform/Echo.roc", .data = echo_platform_echo_source },
+    };
+    for (files) |file| {
+        var rel_buf: [256]u8 = undefined;
+        var rel_writer = std.Io.Writer.fixed(&rel_buf);
+        try rel_writer.print("{s}/{s}", .{ sub_dir, file.rel });
+        try tmp_dir.dir.writeFile(std.testing.io, .{ .sub_path = rel_writer.buffered(), .data = file.data });
+    }
+}
+
+const deferred_callables_lib_source =
+    \\Lib := [Text(Str), Shown(Lib)].{
+    \\    show : a -> Lib where [a.encode : a, Lib.Hole -> Try(given, []), given.in_hole : given -> Lib]
+    \\    show = |value|
+    \\        match value.encode(Hole) {
+    \\            Ok(given) => Shown(given.in_hole())
+    \\        }
+    \\
+    \\    Hole := [Hole].{
+    \\        encode_str : Lib.Hole, Str -> Try(Lib.Valued, [])
+    \\        encode_str = |_, s| Ok(Valued(s))
+    \\    }
+    \\
+    \\    Valued := [Valued(Str)].{
+    \\        in_hole : Lib.Valued -> Lib
+    \\        in_hole = |Valued(words)| Text(words)
+    \\    }
+    \\
+    \\    text : Str -> Lib
+    \\    text = |s| Text(s)
+    \\
+    \\    render : Lib -> Str
+    \\    render = |lib|
+    \\        match lib {
+    \\            Text(s) => s
+    \\            Shown(inner) => Lib.render(inner)
+    \\        }
+    \\}
+;
+
+test "a module loaded from the canonicalized cache checks as it does freshly canonicalized" {
+    const allocator = std.testing.allocator;
+
+    var tmp_dir = std.testing.tmpDir(.{});
+    defer tmp_dir.cleanup();
+    try tmp_dir.dir.createDirPath(std.testing.io, "cache");
+    const cache_dir = try tmp_dir.dir.realPathFileAlloc(std.testing.io, "cache", allocator);
+    defer allocator.free(cache_dir);
+
+    try writeDeferredCallablesFixture(&tmp_dir, "deferred", deferred_callables_lib_source);
+    const app_path = try tmp_dir.dir.realPathFileAlloc(std.testing.io, "deferred/app/main.roc", allocator);
+    defer allocator.free(app_path);
+
+    var cold = try compileAppFactsFinishingWithErrors(allocator, cache_dir, app_path);
+    defer cold.deinit(allocator);
+    try std.testing.expect(!cold.has_errors);
+
+    // `Lib` gains a function, so its interface changes: `Cell` is checked
+    // again, from its canonicalized entry, against the new `Lib`.
+    var lib_with_empty = std.ArrayList(u8).empty;
+    defer lib_with_empty.deinit(allocator);
+    const insert_at = std.mem.find(u8, deferred_callables_lib_source, "    text : Str -> Lib").?;
+    try lib_with_empty.appendSlice(allocator, deferred_callables_lib_source[0..insert_at]);
+    try lib_with_empty.appendSlice(allocator, "    empty : {} -> Lib\n    empty = |{}| Text(\"\")\n\n");
+    try lib_with_empty.appendSlice(allocator, deferred_callables_lib_source[insert_at..]);
+    try tmp_dir.dir.writeFile(std.testing.io, .{ .sub_path = "deferred/app/Lib.roc", .data = lib_with_empty.items });
+
+    var warm = try compileAppFactsFinishingWithErrors(allocator, cache_dir, app_path);
+    defer warm.deinit(allocator);
+    try std.testing.expectEqual(@as(u32, 1), warm.build.canonicalized_cache_misses);
+    try std.testing.expect(warm.build.canonicalized_cache_hits > 0);
+
+    var uncached = try compileAppFactsFinishingWithErrors(allocator, null, app_path);
+    defer uncached.deinit(allocator);
+    try std.testing.expect(!uncached.has_errors);
+
+    // Loading `Cell` from its entry instead of canonicalizing it again changes
+    // nothing checking reports.
+    try std.testing.expectEqualStrings(uncached.reports, warm.reports);
+    try std.testing.expect(!warm.has_errors);
+}
+
 test "typing reuse work counters distinguish checking from republication" {
     if (comptime is_freestanding) return error.SkipZigTest;
     const allocator = std.testing.allocator;

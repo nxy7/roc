@@ -56311,7 +56311,11 @@ fn registerProbeLinks(self: *Self) Allocator.Error!void {
 /// which is about to be processed.
 fn linkEntryUses(self: *Self, entry: DeferredConstraintCheck) Allocator.Error!void {
     if (self.uses_with_deferred_callables.items.len == 0) return;
-    for (self.types.sliceStaticDispatchConstraints(entry.constraints)) |constraint| {
+    // Linking a use appends its copied requirements to the constraint list,
+    // which can move it, so the entry's constraints are read one at a time
+    // rather than through a slice taken before the first link.
+    var constraints = self.types.iterStaticDispatchConstraints(entry.constraints);
+    while (constraints.next()) |constraint| {
         const use_idx = self.use_instance_by_fn_var.get(constraint.fn_var) orelse continue;
         // A replayed use never reads its callables, also where one of its
         // relations shares the entry with another use's.

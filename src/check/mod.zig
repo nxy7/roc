@@ -168,6 +168,7 @@ test "check tests" {
     std.testing.refAllDecls(@import("test/issue_11632_test.zig"));
     std.testing.refAllDecls(@import("test/issue_11728_test.zig"));
     std.testing.refAllDecls(@import("test/issue_11801_test.zig"));
+    std.testing.refAllDecls(@import("test/replayed_use_shared_receiver_test.zig"));
     std.testing.refAllDecls(@import("test/redundant_open_fmt_test.zig"));
     std.testing.refAllDecls(@import("test/issue_11640_test.zig"));
     std.testing.refAllDecls(@import("test/issue_11602_test.zig"));

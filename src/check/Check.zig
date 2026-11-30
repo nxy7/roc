@@ -56313,8 +56313,40 @@ fn linkEntryUses(self: *Self, entry: DeferredConstraintCheck) Allocator.Error!vo
     if (self.uses_with_deferred_callables.items.len == 0) return;
     for (self.types.sliceStaticDispatchConstraints(entry.constraints)) |constraint| {
         const use_idx = self.use_instance_by_fn_var.get(constraint.fn_var) orelse continue;
+        // A replayed use never reads its callables, also where one of its
+        // relations shares the entry with another use's.
+        if (self.use_instances.items[use_idx].state == .replayed) continue;
         try self.linkUseCallables(.checker, use_idx);
     }
+}
+
+/// Whether `fn_var` is the callable of a relation of a replayed use.
+fn relationOfReplayedUse(self: *const Self, fn_var: Var) bool {
+    const use_idx = self.use_instance_by_fn_var.get(fn_var) orelse return false;
+    return self.use_instances.items[use_idx].state == .replayed;
+}
+
+/// `range` without the relations of replayed uses, or null when it holds
+/// nothing else. A replayed use's relations are skipped (design.md
+/// "Whole-use replay"); an entry holds them beside another use's relations
+/// when the two uses passed one receiver.
+fn relationsOfUnreplayedUses(
+    self: *Self,
+    range: StaticDispatchConstraint.SafeList.Range,
+) Allocator.Error!?StaticDispatchConstraint.SafeList.Range {
+    if (self.use_instance_by_fn_var.count() == 0) return range;
+    var replayed: usize = 0;
+    for (self.types.sliceStaticDispatchConstraints(range)) |constraint| {
+        if (self.relationOfReplayedUse(constraint.fn_var)) replayed += 1;
+    }
+    if (replayed == 0) return range;
+    if (replayed == range.len()) return null;
+    var kept: std.ArrayListUnmanaged(StaticDispatchConstraint) = .empty;
+    defer kept.deinit(self.gpa);
+    for (self.types.sliceStaticDispatchConstraints(range)) |constraint| {
+        if (!self.relationOfReplayedUse(constraint.fn_var)) try kept.append(self.gpa, constraint);
+    }
+    return try self.types.appendStaticDispatchConstraints(kept.items);
 }
 
 /// Link the deferred callables of every use not replayed whose
@@ -58545,6 +58577,11 @@ inline fn processDeferredDispatchEntryRelations(
     deferred_constraint.retained = .none;
     deferred_constraint.waiting_on_repeated_state = false;
     deferred_constraint.waiting_on_plain_decision = false;
+    // A replayed use's relations are skipped. Most entries hold one use's
+    // relations, and the drain skips those of a replayed use whole; one
+    // receiver two uses passed holds both uses' relations in one entry,
+    // which is processed for the other use's.
+    deferred_constraint.constraints = (try self.relationsOfUnreplayedUses(deferred_constraint.constraints)) orelse return .next;
     // A receiver's relation can be queued once by the unification that
     // grounded it and again through its instantiation dispatcher; when
     // both attribute a failure to the same use, the entry that reaches

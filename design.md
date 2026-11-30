@@ -16482,9 +16482,16 @@ relations are skipped, and its scheme-use record names the source's restated
 substitution, so call-edge evidence analysis resolves that substitution's
 evidence once for every use that shares it. The use's other copies are
 reachable only from its skipped relations and its former substitution, so
-nothing observes them. Builds with runtime safety check after every replay
-that each variable it related holds exactly the source's frozen type, and
-before thawing that no frozen use instance changed.
+nothing observes them. A replayed use's relations are skipped wherever they
+are queued. Uses that pass one receiver queue their relations on it as one
+entry, so an entry can hold a replayed use's relations beside another use's:
+processing it leaves the replayed use's out and links none of its callables.
+Processing one would select its target and derive requirements that, being
+the replayed use's own, are skipped in turn, leaving what they would have
+decided (the value a chained where clause calls its next method on) open.
+Builds with runtime safety check after every replay that each variable it
+related holds exactly the source's frozen type, and before thawing that no
+frozen use instance changed.
 
 Deferred requirement callables. A use registered for whole-use replay
 copies its scheme root and requirement records but not the callables those

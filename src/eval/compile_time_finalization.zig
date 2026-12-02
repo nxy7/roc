@@ -5210,6 +5210,11 @@ fn evalInterpreterProgramRoots(
     var writer = ConstStoreWriter.Writer.init(allocator, module, &lowered.lir_result);
     defer writer.deinit();
     writer.setErasedCallableResolver(.{ .context = program, .resolve = InterpreterProgram.resolveStoredCallable });
+    // A `.boxy` program's constants may hold functions, as the native path's
+    // do (`evalDevProgramRoots`); a host that interprets compile-time
+    // evaluation (a compiler built for `wasm32-freestanding`: src/build_wasm)
+    // stores them the same way.
+    if (lowered.boxy_functions) |retained| writer.setBoxyFunctions(.{ .retained = retained, .result = &lowered.lir_result, .store_module = module.key.digest() });
 
     const execution_started_ns = if (options.timing) |timing| timing.start() else 0;
     var had_problem = false;

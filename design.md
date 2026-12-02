@@ -1857,6 +1857,19 @@ checker recovery. The recovery rules:
   first would otherwise check and reach a requirement post-check lowering
   cannot lower. Every use of the definition is erroneous at the use, in this
   module and in every module that imports it.
+- A closure that captures a name that binds nothing is erroneous: creating
+  a closure reads every value it captures, so it is a use of the name, and
+  it becomes the runtime error where it is created
+  (`Check.retireClosuresCapturingErroneousValues`, part of the
+  erroneous-use sweep). Retiring the uses in its body alone would leave the
+  name in its capture list, whose erroneous type post-check lowering
+  converts to build the closure, and which every enclosing procedure that
+  needs the closure's captures takes as a capture of its own
+  (`NestedProcSite.runtime_captures`): in
+  `go = |{}| run(|from| { bad = 5.I64 + from; tick = || bad; tick() })`,
+  the binding of `bad` is retired, so the lambda handed to `run` binds no
+  `bad`, and would capture it. A name bound from such a closure binds
+  nothing in turn, so a closure capturing that name is erroneous too.
 - An uninitialized `var` whose annotation contains an error binds nothing:
   its binders are erroneous and the declaration is a runtime error.
 - An expression statement whose expression's checked type contains an error

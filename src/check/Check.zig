@@ -44956,7 +44956,58 @@ fn evaluatedLambda(self: *const Self, expr: CIR.Expr.Idx) ?@FieldType(CIR.Expr, 
     }
 }
 
+/// Whether the binder a closure captures binds nothing: creating the closure
+/// reads the captured value, as a use of the name does.
+fn capturedBinderIsErroneous(self: *Self, pattern: CIR.Pattern.Idx) Allocator.Error!bool {
+    if (try self.binderIsErroneous(pattern)) return true;
+    return self.types.resolveVar(ModuleEnv.varFrom(pattern)).desc.content == .err;
+}
+
+/// Make each closure that captures a binder that binds nothing an erroneous
+/// value. Creating a closure reads every value it captures, so such a closure
+/// is a use of an erroneous name, which crashes where the closure is created,
+/// exactly as a use of the name in its body would where that use runs. The
+/// erroneous-use sweep has already retired those uses, but the closure's
+/// capture list still names the binder, and post-check lowering would convert
+/// its erroneous type to build the closure's captures, and give every
+/// enclosing procedure that needs the closure's captures the binder as a
+/// capture of its own (`NestedProcSite.runtime_captures`). A name bound from
+/// a retired closure binds nothing in turn (`binder_source_exprs`), so a
+/// closure capturing that name is retired as well, until none is left.
+fn retireClosuresCapturingErroneousValues(self: *Self) Allocator.Error!void {
+    // A binder binds nothing only through a rejection, which reports a problem.
+    if (self.problems.problems.items.len == 0 and self.erroneous_value_patterns.count() == 0) return;
+    var closures: std.ArrayListUnmanaged(CIR.Expr.Idx) = .empty;
+    defer closures.deinit(self.gpa);
+    var raw_node: u32 = CIR.Node.first_idx;
+    const node_count: u32 = @intCast(self.cir.store.nodes.len());
+    while (raw_node < node_count) : (raw_node += 1) {
+        if (self.cir.store.nodes.get(@fromBackingInt(@intCast(raw_node))).tag != .expr_closure) continue;
+        try closures.append(self.gpa, @fromBackingInt(@intCast(raw_node)));
+    }
+    var changed = true;
+    while (changed) {
+        changed = false;
+        for (closures.items) |closure_idx| {
+            if (self.erroneous_value_exprs.contains(closure_idx)) continue;
+            const closure = self.cir.store.exprAs(closure_idx, .e_closure) orelse continue;
+            for (self.cir.store.sliceCaptures(closure.captures)) |capture_idx| {
+                if (!try self.capturedBinderIsErroneous(self.cir.store.getCapture(capture_idx).pattern_idx)) continue;
+                try self.markErroneousValueExpr(closure_idx);
+                changed = true;
+                break;
+            }
+        }
+        if (!changed) break;
+        // Record every name now bound, directly or through aliases, from a
+        // retired closure as binding nothing.
+        var sources = self.binder_source_exprs.constKeyIterator();
+        while (sources.next()) |pattern| _ = try self.binderIsErroneous(pattern);
+    }
+}
+
 fn poisonErroneousValueUses(self: *Self) Allocator.Error!void {
+    try self.retireClosuresCapturingErroneousValues();
     // Mismatch poisoning is the only way a use's own occurrence becomes
     // erroneous, and it always reports a type problem, so a module without
     // problems has no occurrence to retire.

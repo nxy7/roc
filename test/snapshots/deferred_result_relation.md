@@ -1220,13 +1220,7 @@ not_polymorphic = |x| {
 			(e-block
 				(s-let
 					(p-assign (ident "inner"))
-					(e-closure
-						(captures
-							(capture (ident "x")))
-						(e-lambda
-							(args
-								(p-underscore))
-							(e-runtime-error (tag "erroneous_value_use")))))
+					(e-runtime-error (tag "erroneous_value_expr")))
 				(e-match
 					(match
 						(cond
@@ -1261,13 +1255,7 @@ not_polymorphic = |x| {
 			(e-block
 				(s-let
 					(p-assign (ident "inner"))
-					(e-closure
-						(captures
-							(capture (ident "x")))
-						(e-lambda
-							(args
-								(p-underscore))
-							(e-runtime-error (tag "erroneous_value_expr")))))
+					(e-runtime-error (tag "erroneous_value_expr")))
 				(e-call (constraint-fn-var 862)
 					(e-lookup-local
 						(p-assign (ident "inner")))

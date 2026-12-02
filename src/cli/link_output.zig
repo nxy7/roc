@@ -18,7 +18,7 @@ const linux = std.os.linux;
 
 /// The output executable of a fast dev link, written through the compiler
 /// host's own system calls.
-pub const OutputFile = if (builtin.os.tag == .linux) LinuxOutputFile else if (builtin.os.tag == .windows) WindowsOutputFile else PosixOutputFile;
+pub const OutputFile = if (builtin.os.tag == .linux) LinuxOutputFile else if (builtin.os.tag == .windows) WindowsOutputFile else if (builtin.os.tag == .freestanding) MemoryOutputFile else PosixOutputFile;
 
 /// The ways creating, writing or publishing an `OutputFile` can fail.
 pub const OutputError = Allocator.Error || error{ AccessDenied, NoSpaceLeft, FileNotFound, Unexpected };
@@ -211,6 +211,55 @@ pub const LinuxOutputFile = struct {
         _ = linux.close(self.fd);
         self.fd = -1;
         if (self.named) _ = linux.unlinkat(linux.AT.FDCWD, self.temp, 0);
+    }
+};
+
+/// The output of a link in a compiler with no filesystem (a compiler built
+/// for `wasm32-freestanding`, run in a browser): the bytes stay in memory,
+/// and `bytes` is the whole output once it is published.
+pub const MemoryOutputFile = struct {
+    arena: Allocator,
+    /// The destination path, kept for messages.
+    dest: []const u8,
+    bytes: []u8 = &.{},
+
+    pub const Error = OutputError;
+
+    pub fn create(arena: Allocator, dest_path: []const u8) Error!MemoryOutputFile {
+        return .{ .arena = arena, .dest = try arena.dupe(u8, dest_path) };
+    }
+
+    pub fn copyHost(self: *MemoryOutputFile, _: Allocator, _: HostSource, bytes: []const u8) Error!void {
+        return self.writeStart(bytes);
+    }
+
+    pub fn writeStart(self: *MemoryOutputFile, bytes: []const u8) Error!void {
+        if (self.bytes.len < bytes.len) try self.resize(bytes.len);
+        @memcpy(self.bytes[0..bytes.len], bytes);
+    }
+
+    pub fn resize(self: *MemoryOutputFile, size: u64) Error!void {
+        const len: usize = @intCast(size);
+        if (len == self.bytes.len) return;
+        const grown = try self.arena.alloc(u8, len);
+        const kept = @min(len, self.bytes.len);
+        @memcpy(grown[0..kept], self.bytes[0..kept]);
+        @memset(grown[kept..], 0);
+        self.bytes = grown;
+    }
+
+    pub fn map(self: *MemoryOutputFile, size: u64) Error![]u8 {
+        return self.bytes[0..@intCast(size)];
+    }
+
+    pub fn finish(_: *MemoryOutputFile, _: []u8) Error!void {}
+
+    pub fn unmap(_: *MemoryOutputFile, _: []u8) void {}
+
+    pub fn publish(_: *MemoryOutputFile, _: Allocator) Error!void {}
+
+    pub fn discard(self: *MemoryOutputFile) void {
+        self.bytes = &.{};
     }
 };
 

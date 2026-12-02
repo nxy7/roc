@@ -55,6 +55,10 @@ pub const Io = struct {
     stderr_writer: std.Io.File.Writer,
     stdout_buffer: [4096]u8,
     stderr_buffer: [4096]u8,
+    /// Where stdout and stderr go in a compiler with no stdio (one built
+    /// for `wasm32-freestanding`, run in a browser): the embedder's writers.
+    stdout_override: ?*std.Io.Writer = null,
+    stderr_override: ?*std.Io.Writer = null,
 
     const Self = @This();
 
@@ -74,6 +78,7 @@ pub const Io = struct {
     /// This MUST be called before using stdout() or stderr().
     /// Also enables ANSI escape sequences for colored output.
     pub fn initWriters(self: *Self) void {
+        if (comptime builtin.os.tag == .freestanding) return;
         const stdout_file = std.Io.File.stdout();
         const stderr_file = std.Io.File.stderr();
 
@@ -87,11 +92,13 @@ pub const Io = struct {
 
     /// Get the stdout writer interface
     pub fn stdout(self: *Self) *std.Io.Writer {
+        if (self.stdout_override) |writer| return writer;
         return &self.stdout_writer.interface;
     }
 
     /// Get the stderr writer interface
     pub fn stderr(self: *Self) *std.Io.Writer {
+        if (self.stderr_override) |writer| return writer;
         return &self.stderr_writer.interface;
     }
 
@@ -234,6 +241,10 @@ pub const CliCtx = struct {
     /// When replayed by a watcher, color is rendered for its destinations,
     /// not for the pipes connecting this child to the watcher.
     replay_ansi: ?AnsiStreams = null,
+    /// The filesystem and environment of a compiler with no operating system
+    /// (one built for `wasm32-freestanding`): the embedder's, in place of
+    /// `CoreCtx.default`.
+    core_ctx_override: ?CoreCtx = null,
 
     const Self = @This();
 
@@ -260,6 +271,7 @@ pub const CliCtx = struct {
 
     /// Create a CoreCtx from this CLI context's allocators and I/O.
     pub fn coreCtx(self: *const Self) CoreCtx {
+        if (self.core_ctx_override) |core| return core;
         return CoreCtx.default(self.gpa, self.arena, self.io.std_io);
     }
 

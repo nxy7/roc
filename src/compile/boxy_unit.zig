@@ -4,6 +4,7 @@
 //! evaluation loads them into the compiler's own process.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const base = @import("base");
 const check = @import("check");
 const lir = @import("lir");
@@ -837,6 +838,9 @@ fn build(unit: Unit, module_name: []const u8) BuildError!Built {
             .exports_digest = exports_digest,
         };
     }
+    // A compiler built for `wasm32-freestanding` (src/build_wasm) makes wasm
+    // units only: it has no native object compiler.
+    if (comptime builtin.os.tag == .freestanding) unreachable;
     var object_compiler = backend.ObjectFileCompiler.init(gpa);
     const detail_timing = PipelineTiming.detailOf(unit.config.timing);
     var backend_timing: ?backend.ObjectFileCompiler.Timing = if (trace_clock) |io| .init(io) else if (detail_timing) |timing| .init(timing.std_io) else null;

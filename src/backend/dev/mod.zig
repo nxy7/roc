@@ -81,7 +81,16 @@ pub fn imageOs(os: std.Target.Os.Tag) bool {
     return os == .linux or os == .macos or os == .windows or os == .freebsd or os == .openbsd or os == .netbsd;
 }
 pub const Composition = @import("Composition.zig");
-pub const Entrypoint = if (builtin.os.tag == .freestanding) void else @import("ObjectFileCompiler.zig").Entrypoint;
+pub const Entrypoint = if (builtin.os.tag == .freestanding) FreestandingEntrypoint else @import("ObjectFileCompiler.zig").Entrypoint;
+/// `ObjectFileCompiler.Entrypoint`'s fields, for a compiler built for
+/// `wasm32-freestanding` (src/build_wasm), whose wasm units name their
+/// entrypoints the same way and which has no native object compiler.
+const FreestandingEntrypoint = struct {
+    symbol_name: []const u8,
+    proc: @import("lir").LirProcSpecId,
+    arg_layouts: []const @import("layout").Idx,
+    ret_layout: @import("layout").Idx,
+};
 pub const StaticDataExport = @import("StaticDataExport.zig").StaticDataExport;
 pub const StaticDataRelocation = @import("StaticDataExport.zig").StaticDataRelocation;
 pub const StaticDataImage = @import("StaticDataImage.zig").StaticDataImage;

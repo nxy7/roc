@@ -97,7 +97,11 @@ const compile = @import("compile");
 const can = @import("can");
 const check = @import("check");
 const canonical = check.CanonicalNames;
-const bundle = @import("bundle");
+// `bundle` links zstd, a C library; a compiler built for `wasm32-freestanding`
+// (src/build_wasm) has no `roc bundle`, only the error set the CLI's errors name.
+const bundle = if (builtin.os.tag == .freestanding) struct {
+    pub const BundleError = error{};
+} else @import("bundle");
 const unbundle = @import("unbundle");
 
 comptime {
@@ -292,10 +296,14 @@ fn initCliBuildEnv(ctx: *CliCtx, opts: CliBuildEnvOptions) InitCliBuildEnvError!
     const thread_count, const mode = resolveThreadDefaults(opts.max_threads);
 
     // Arena-owned so the path outlives the returned BuildEnv, which borrows it.
-    const cwd = try std.Io.Dir.cwd().realPathFileAlloc(ctx.io.std_io, ".", ctx.arena);
+    // A compiler built for `wasm32-freestanding` (src/build_wasm) has its
+    // sources in memory, at absolute paths under `/`.
+    const cwd = if (comptime builtin.os.tag == .freestanding) "/" else try std.Io.Dir.cwd().realPathFileAlloc(ctx.io.std_io, ".", ctx.arena);
 
     var build_env = try BuildEnv.init(ctx.gpa, mode, thread_count, roc_target.host_cpu.nativeTarget(), cwd, ctx.io.std_io, opts.specialization_strategy);
     errdefer build_env.deinit();
+    // An embedder's filesystem (src/build_wasm's, in memory) in place of the OS's.
+    if (ctx.core_ctx_override) |core| build_env.filesystem = core;
 
     build_env.compiler_version = build_options.compiler_compatibility_id;
     build_env.source_pin_version = @import("compiler_version").compiler_version;
@@ -350,7 +358,11 @@ const docs = @import("docs");
 const bump = @import("bump");
 const RocTarget = @import("target.zig").RocTarget;
 
-const CliMainError =
+// A compiler built for `wasm32-freestanding` (src/build_wasm) can't name the
+// error sets of the native APIs below (directories, terminals, processes); its
+// one path through the CLI returns whatever error that path meets.
+const CliMainError = if (builtin.os.tag == .freestanding) anyerror else CliMainNativeError;
+const CliMainNativeError =
     cli_problem.ReportedError ||
     CliError ||
     Allocator.Error ||
@@ -9055,6 +9067,16 @@ fn rejectRequiredExecutableOutput(ctx: *CliCtx, selected: target_selection.Selec
     return error.UnsupportedTarget;
 }
 
+/// Whether `path` names a file the build can read: through the embedder's
+/// CoreCtx in a compiler built for `wasm32-freestanding` (src/build_wasm).
+fn fileAccessible(ctx: *CliCtx, path: []const u8) !void {
+    if (comptime builtin.os.tag == .freestanding) {
+        if (!ctx.coreCtx().fileExists(path)) return error.FileNotFound;
+        return;
+    }
+    return std.Io.Dir.cwd().access(ctx.io.std_io, path, .{});
+}
+
 fn collectPlatformLinkInputs(
     ctx: *CliCtx,
     platform_dir: []const u8,
@@ -9078,7 +9100,7 @@ fn collectPlatformLinkInputs(
         switch (item) {
             .file_path => |path| {
                 const full_path = try std.fs.path.join(ctx.arena, &.{ platform_dir, files_dir, target_name, path });
-                std.Io.Dir.cwd().access(ctx.io.std_io, full_path, .{}) catch {
+                fileAccessible(ctx, full_path) catch {
                     renderValidationError(ctx, .{ .missing_target_file = .{
                         .target = target,
                         .output = link_type,
@@ -12052,6 +12074,165 @@ const WasmFastLink = struct {
         }
     }
 };
+
+/// What an embedder of `buildWasmInMemory` makes its call with
+/// (`src/build_wasm/main.zig`).
+pub const EmbedderCliCtx = CliCtx;
+pub const EmbedderCliIo = Io;
+pub const EmbedderBuildArgs = cli_args.BuildArgs;
+
+/// `roc check` of `path` in memory, as `rocCheck` checks a file, for a
+/// compiler with no filesystem (src/build_wasm): the sources come from
+/// `ctx`'s CoreCtx and the reports go to `ctx.io.stderr()`. It needs no
+/// platform and no link, so it reaches compile-time evaluation with any
+/// module. Fails with `error.CheckFailed` when a report is an error.
+pub fn checkInMemory(ctx: *CliCtx, path: []const u8) CliMainError!void {
+    var reporter = makeReporter(ctx, "roc check", false);
+    defer reporter.deinit();
+    reporter.start();
+    const args: cli_args.CheckArgs = .{ .path = path, .no_cache = true, .max_threads = 1 };
+    const cache_config = CacheConfig{ .enabled = false, .verbose = false, .roc_ctx = ctx.coreCtx() };
+    var check_result = try checkFileWithBuildEnv(ctx, path, null, null, null, false, cache_config, .boxy, 1, resolutionConfigFromLimits(args.resolve_limits), null, null, &reporter);
+    defer check_result.deinit(ctx.gpa);
+    reporter.end();
+    reporter.finish();
+    // `finishRocCheck`'s reports and summary, without its exit on warnings
+    // or its timings.
+    const stderr = ctx.io.stderr();
+    const config = ctx.reportConfig(.stderr);
+    for (check_result.reports) |module| {
+        for (module.reports) |*report| try reporting.renderReportToTerminal(report, stderr, reporting.ColorUtils.getPaletteForConfig(config), config);
+    }
+    if (check_result.error_count > 0 or check_result.warning_count > 0) {
+        renderSummaryHeaderLine(ctx.arena, stderr, check_result.error_count, check_result.warning_count, args.path, config) catch {};
+    }
+    if (check_result.error_count > 0) return error.CheckFailed;
+}
+
+/// The images a compiler with no filesystem links a wasm program with (one
+/// built for `wasm32-freestanding`, run in a browser): made ahead by a
+/// native compiler, because making them takes `wasm-ld -r`
+/// (`wasm_host_image.zig`). Each is a `WasmUnitImage`, as the cache files it.
+pub const PrebuiltWasmImages = struct {
+    /// The compiler's support image, in the stack-check mode the platform
+    /// asks for.
+    support: []align(backend.wasm.WasmUnitImage.alignment.toByteUnits()) const u8,
+    /// The platform's host image.
+    host: []align(backend.wasm.WasmUnitImage.alignment.toByteUnits()) const u8,
+};
+
+/// `roc build --target=wasm32 --opt=dev` of `args.path` into a module in
+/// memory, as `rocBuildNative`'s wasm fast dev link builds it, for a
+/// compiler with no filesystem: the sources come from `ctx`'s CoreCtx, the
+/// support and host images from `images`, and the module's bytes are
+/// returned, from `ctx.arena`. Diagnostics go to `ctx.io.stderr()`.
+pub fn buildWasmInMemory(ctx: *CliCtx, args: cli_args.BuildArgs, images: PrebuiltWasmImages) CliMainError![]u8 {
+    var reporter = makeReporter(ctx, "roc build", args.timings);
+    defer reporter.deinit();
+    reporter.start();
+
+    var build_env = try initBuildCommandEnv(ctx, args);
+    defer build_env.deinit();
+    const platform_dir, const selected = try resolveBuildCommandPlatform(ctx, args, &build_env, &reporter);
+    const target = selected.target;
+    const link_type = selected.output;
+    if (!wasmFastLinkApplies(target, args) or link_type == .archive) {
+        try ctx.io.stderr().writeAll("Error: an in-memory build makes a wasm module at --opt=dev only.\n");
+        return error.UnsupportedTarget;
+    }
+    build_env.setTarget(target);
+    build_env.setRuntimeLowering(checkedRuntimeLoweringConfig(.linked_output, args.opt, .boxy, target));
+    build_env.setValidateTargetFilesForSelectedTarget(true);
+    build_env.setDetailedLoweringTiming(args.timings);
+    const diag, const targets_config = try typeCheckBuildCommand(ctx, args, &build_env, &reporter);
+    // `roc build` writes a program that crashes where an error is; an
+    // embedder (a playground) shows the errors, rendered above, instead.
+    if (diag.errors > 0) return error.TypeCheckingFailed;
+    const root_artifact = try checkedArtifactForBuild(ctx, &build_env, args.path);
+    const imported_artifacts = try build_env.collectImportedArtifactViews(ctx.gpa, root_artifact);
+    defer ctx.gpa.free(imported_artifacts);
+    const relation_artifacts = try build_env.collectRelationArtifactViews(ctx.gpa, root_artifact);
+    defer ctx.gpa.free(relation_artifacts);
+    const units = try buildWasmUnits(ctx, args, &build_env, &reporter, root_artifact, imported_artifacts, relation_artifacts, target, targets_config);
+    defer units.deinit(ctx.gpa);
+
+    // The link, as `WasmFastLink.link` makes a module, with the images given.
+    const link_inputs = try collectPlatformLinkInputs(ctx, platform_dir, targets_config, target, link_type);
+    const stack_checks = wasmStackChecks(link_inputs.wasm);
+    const stack_size = configuredWasmStackBytes(args, link_inputs.wasm);
+    const global_base = if (link_inputs.wasm) |wasm| wasm.global_base else null;
+    const maximum_memory = if (link_inputs.wasm) |wasm| wasm.maximum_memory else null;
+    switch (linker.wasmStackLayout(global_base)) {
+        .stack_first => if (maximum_memory) |bytes| {
+            const limit = linker.stackFirstMaximumMemory(stack_size);
+            if (bytes > limit) return ctx.fail(.{ .wasm_maximum_memory_too_large = .{
+                .target = link_inputs.target_name,
+                .maximum_memory = bytes,
+                .limit = limit,
+                .stack_size = stack_size,
+            } });
+        },
+        .data_first => {},
+    }
+    const config: wasm_link.ModuleConfig = .{
+        .exports = requiredWasmPlatformExports(link_inputs),
+        .stack_exports = linker.wasmStackExports(target.cpuLevel()),
+        .stack_size = stack_size,
+        .global_base = global_base,
+        .initial_memory = if (configuredWasmMinimumMemory(args, link_inputs.wasm)) |bytes| bytes else null,
+        .maximum_memory = if (maximum_memory) |bytes| bytes else null,
+        .import_memory = if (link_inputs.wasm) |wasm| wasm.import_memory.importsMemory() else false,
+        .zero_filled_memory = configuredWasmZeroFilledMemory(link_inputs.wasm),
+        .names = args.debug,
+    };
+    const support = backend.wasm.WasmUnitImage.View.init(images.support) catch {
+        try ctx.io.stderr().writeAll("Error: the support image given does not read.\n");
+        return error.NativeCompilationFailed;
+    };
+    if (support.stackChecks() != stack_checks) {
+        try ctx.io.stderr().print("Error: the platform asks for a support image {s} stack checks; the one given is {s}.\n", .{ if (stack_checks) "with" else "without", if (support.stackChecks()) "with" else "without" });
+        return error.NativeCompilationFailed;
+    }
+    const host = backend.wasm.WasmUnitImage.View.init(images.host) catch {
+        try ctx.io.stderr().writeAll("Error: the host image given does not read.\n");
+        return error.NativeCompilationFailed;
+    };
+    const symbols = build_env.getPlatformLinkSymbols() orelse base.invariant("roc build invariant violated: a resolved platform has no header symbols", .{});
+    const provides = try ctx.arena.alloc([]const u8, symbols.provides.len);
+    for (symbols.provides, provides) |entry, *name| name.* = entry.ffi_symbol;
+    const hosted = try fast_dev_link.sortedUnion(ctx.arena, &.{symbols.hosted});
+
+    const library = units.library;
+    const unit_views = try ctx.gpa.alloc(backend.wasm.WasmUnitImage.View, library.images.len + 1);
+    defer ctx.gpa.free(unit_views);
+    for (library.images, unit_views[0..library.images.len]) |unit_image, *view| {
+        view.* = backend.wasm.WasmUnitImage.View.init(unit_image) catch base.invariant("roc build invariant violated: a wasm unit image does not read", .{});
+    }
+    unit_views[library.images.len] = backend.wasm.WasmUnitImage.View.init(units.root_image) catch base.invariant("roc build invariant violated: the root wasm unit image does not read", .{});
+    const accessors = [_][]const u8{ shim_symbols.roc_wasm_stack_pointer, shim_symbols.roc_wasm_set_stack_pointer };
+    const app_public = try fast_dev_link.sortedUnion(ctx.arena, &.{ units.app_export_symbols, if (target.cpuLevel() == .v1) &accessors else &.{} });
+    const inputs: wasm_link.Inputs = .{
+        .host = host,
+        .support = support,
+        .units = unit_views,
+        .root = library.images.len,
+        .app_public = app_public,
+        .provides = provides,
+        .hosted = hosted,
+    };
+    reporter.begin("Fast Dev Link");
+    var timing: wasm_link.Timing = .{};
+    var outcome: wasm_link.Outcome = .{};
+    var output = try wasm_link.OutputFile.create(ctx.arena, args.output orelse "app.wasm");
+    wasm_link.composeModule(ctx.gpa, ctx.arena, ctx.io.std_io, inputs, config, &output, build_env.postCheckExecutor(), &timing, &outcome) catch |err| {
+        reporter.fail();
+        try ctx.io.stderr().print("Error: the wasm link failed: {s}\n", .{@errorName(err)});
+        for (outcome.missing) |missing| try ctx.io.stderr().print("  missing: {s}\n", .{missing.name});
+        return error.NativeCompilationFailed;
+    };
+    reporter.end();
+    return output.bytes;
+}
 
 /// Restore or build and file every wasm unit of the program: each library
 /// module's, scheduled after checking as a native link's units are

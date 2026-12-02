@@ -4,6 +4,10 @@ const builtin = @import("builtin");
 const downstream_package = @import("src/build/downstream_package.zig");
 const modules = @import("src/build/modules.zig");
 const zig_test_suites = @import("src/build/zig_test_suites.zig");
+
+/// The modules `run-test-build-wasm` checks with the compiler built as wasm
+/// (test/build-wasm).
+const build_wasm_test_modules = [_][]const u8{"Plain.roc"};
 const glibc_stub_build = @import("src/build/glibc_stub.zig");
 const ci_steps = @import("src/build/ci_steps.zig");
 const cache_roots = @import("src/build/cache_roots.zig");
@@ -3543,6 +3547,66 @@ pub fn build(b: *std.Build) void {
     });
     roc_modules.eval.addImport("llvm_compile", llvm_compile_module);
     roc_modules.glue.addImport("llvm_compile", llvm_compile_module);
+
+    // The compiler as a WebAssembly module that builds a wasm program in
+    // memory (src/build_wasm): `roc build --target=wasm32 --opt=dev` in a
+    // browser. It is the CLI's own build path, so the CLI's module is
+    // compiled for wasm32 with the imports `roc` has; only what that path
+    // reaches is analyzed.
+    {
+        const build_wasm_target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .freestanding });
+        const build_wasm_optimize: std.builtin.OptimizeMode = if (optimize == .debug and !b.user_input_options.contains("optimize")) .small else optimize;
+        const cli_main = b.createModule(.{ .root_source_file = b.path("src/cli/main.zig") });
+        var cli_imports = roc_exe.root_module.import_table.iterator();
+        // The native-only modules stay out (`bundle` links zstd, a C library): the wasm
+        // build path never reaches them.
+        const native_only = [_][]const u8{ "watch", "bundle" };
+        imports: while (cli_imports.next()) |entry| {
+            for (native_only) |name| if (std.mem.eql(u8, entry.key_ptr.*, name)) continue :imports;
+            cli_main.addImport(entry.key_ptr.*, entry.value_ptr.*);
+        }
+        const build_wasm_exe = b.addExecutable(.{
+            .name = "roc_build_wasm",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("src/build_wasm/main.zig"),
+                .target = build_wasm_target,
+                .optimize = build_wasm_optimize,
+                // `-Dstrip=false` keeps the function names a trap's stack shows.
+                .strip = strip_flag,
+            }),
+        });
+        configureBackend(build_wasm_exe, build_wasm_target);
+        build_wasm_exe.entry = .disabled;
+        build_wasm_exe.rdynamic = true;
+        build_wasm_exe.link_function_sections = true;
+        build_wasm_exe.import_memory = false;
+        roc_modules.addAll(build_wasm_exe);
+        build_wasm_exe.root_module.addImport("cli_main", cli_main);
+        build_wasm_exe.step.dependOn(&write_compiled_builtins.step);
+        build_wasm_exe.step.dependOn(&llvm_embedded_files.step);
+        const build_wasm_step = b.step("build-wasm-compiler", "Build the compiler as a wasm module that builds wasm32 programs in memory (src/build_wasm)");
+        build_wasm_step.dependOn(&b.addInstallArtifact(build_wasm_exe, .{}).step);
+
+        // Its modules, each `roc check`ed by the compiler built as wasm, run
+        // in bytebox (test/build-wasm): what only a 32-bit host, whose
+        // compile-time evaluation is interpreted, meets.
+        const build_wasm_test_exe = b.addExecutable(.{
+            .name = "build_wasm_test",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("test/build-wasm/main.zig"),
+                .target = target,
+                .optimize = optimize,
+            }),
+        });
+        configureBackend(build_wasm_test_exe, target);
+        build_wasm_test_exe.root_module.addImport("bytebox", bytebox.module("bytebox"));
+        const run_build_wasm_test = b.addRunArtifact(build_wasm_test_exe);
+        run_build_wasm_test.addArg("--wasm-path");
+        run_build_wasm_test.addFileArg(build_wasm_exe.getEmittedBin());
+        for (build_wasm_test_modules) |module| run_build_wasm_test.addFileArg(b.path(b.pathJoin(&.{ "test/build-wasm", module })));
+        const run_build_wasm_test_step = b.step("run-test-build-wasm", "Check test/build-wasm's modules with the compiler built as wasm, run in bytebox");
+        run_build_wasm_test_step.dependOn(&run_build_wasm_test.step);
+    }
     const llvm_support: LlvmSupport = .{
         .b = b,
         .target = target,

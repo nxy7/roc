@@ -440,6 +440,173 @@ const StoredShapeWriter = struct {
 
 /// The graph an image root is written into.
 pub const ImageGraph = frozen_graph.ImageGraph(AllocationKey);
+
+/// Copy the value at `at` in the stored image `image` (the 64-bit layout,
+/// each pointer word holding the block offset it points at) into `graph` at
+/// `dest`, as plan `plan` at layout `layout_idx`, with the file each byte
+/// range the image took from a file came from.
+///
+/// `imagePart` reads its source as a live value at the host's width, so a
+/// stored image relocated into memory reads right only on a 64-bit host. A
+/// 32-bit compiler host (one built for `wasm32-freestanding`, run in a
+/// browser: src/build_wasm) copies a stored image this way: the source and
+/// the graph are at one layout, so each part's bytes are copied as they are,
+/// and the plan is followed only to the pointer words, which point into the
+/// graph's own allocations instead.
+pub fn copyImagePart(graph: *ImageGraph, plan: Program.ConstPlanId, layout_idx: layout.Idx, image: ConstImageView, at: usize, dest: Destination) Error!void {
+    var copier = ImageCopier{ .graph = graph, .image = image, .block = image.bytes };
+    defer copier.jobs.deinit(graph.allocator);
+    try copier.jobs.append(graph.allocator, .{ .plan = plan, .layout_idx = layout_idx, .at = at, .dest = dest });
+    var next: usize = 0;
+    while (next < copier.jobs.items.len) : (next += 1) try copier.visit(copier.jobs.items[next]);
+}
+
+const ConstImageView = @import("check").ConstStore.ConstImageView;
+
+/// `copyImagePart`'s walk: one stored image's parts, copied into a graph at
+/// the same (64-bit) layout.
+const ImageCopier = struct {
+    graph: *ImageGraph,
+    image: ConstImageView,
+    block: []const u8,
+    jobs: std.ArrayList(CopyJob) = .empty,
+
+    const CopyJob = struct { plan: Program.ConstPlanId, layout_idx: layout.Idx, at: usize, dest: Destination };
+
+    fn word(self: *const ImageCopier, at: usize) u64 {
+        return std.mem.readInt(u64, self.block[at..][0..8], .little);
+    }
+
+    fn enqueue(self: *ImageCopier, plan: Program.ConstPlanId, idx: layout.Idx, at: usize, dest: Destination) Allocator.Error!void {
+        try self.jobs.append(self.graph.allocator, .{ .plan = plan, .layout_idx = idx, .at = at, .dest = dest });
+    }
+
+    /// The key of the allocation at block offset `at`: its address in the
+    /// block's memory, which no other allocation the graph holds shares.
+    fn address(self: *const ImageCopier, at: u64) usize {
+        return @intFromPtr(self.block.ptr) + @as(usize, @intCast(at));
+    }
+
+    fn visit(self: *ImageCopier, job: CopyJob) Error!void {
+        const layouts = &self.graph.program.layouts;
+        const physical = layouts.getLayout(job.layout_idx);
+        const size = self.graph.size(job.layout_idx);
+        if (size != 0) @memcpy(self.graph.bytes(job.dest, size), self.block[job.at..][0..size]);
+        const plan = self.graph.program.const_plans.items[@backingInt(job.plan)];
+        switch (plan) {
+            .pending, .layout_only => invariant("incomplete const plan reached a stored image's copy"),
+            .boxy_fn, .fn_value, .erased_fn => invariant("a function value reached a stored image's copy"),
+            .zst, .scalar => {},
+            .str => {
+                // `RocStr`'s words: bytes, capacity, length; a small string's
+                // bytes are the descriptor's own, copied already.
+                const descriptor = self.block[job.at..][0 .. builtins.str.RocStr.word_count * 8];
+                const last = descriptor[descriptor.len - 1];
+                if (last & 0x80 != 0) return self.copyFile(job.at, job.dest, last & 0x7f);
+                const length: usize = @intCast(self.word(job.at + 16));
+                const bytes_at = self.word(job.at);
+                const result = try self.graph.reserveAllocation(.{
+                    .address = self.address(bytes_at),
+                    .plan = job.plan,
+                    .layout_idx = job.layout_idx,
+                    .count = length,
+                    .kind = .string,
+                }, length, 1, false, null);
+                if (result.fresh) @memcpy(self.graph.bytes(result.dest, length), self.block[@intCast(bytes_at)..][0..length]);
+                try self.copyFile(@intCast(bytes_at), result.dest, length);
+                try self.graph.relocate(job.dest, result.dest);
+            },
+            .list => |element| {
+                if (physical.tag != .list and physical.tag != .list_of_zst) invariant("list plan had non-list layout in a stored image");
+                const length: usize = @intCast(self.word(job.at + 8));
+                const items_at = self.word(job.at);
+                if (physical.tag == .list_of_zst or items_at == 0) return;
+                const element_layout = physical.getIdx();
+                const element_size = self.graph.size(element_layout);
+                const result = try self.graph.reserveAllocation(.{
+                    .address = self.address(items_at),
+                    .plan = element,
+                    .layout_idx = element_layout,
+                    .count = length,
+                    .kind = .list,
+                }, element_size * length, self.graph.alignment(element_layout), layouts.layoutContainsRefcounted(layouts.getLayout(element_layout)), length);
+                try self.graph.relocate(job.dest, result.dest);
+                if (!result.fresh) return;
+                if (element_size == 1 and self.isScalarPlan(element)) try self.copyFile(@intCast(items_at), result.dest, length);
+                for (0..length) |index| try self.enqueue(element, element_layout, @as(usize, @intCast(items_at)) + index * element_size, result.dest.offsetBy(index * element_size));
+            },
+            .box => |element| switch (physical.tag) {
+                .box_of_zst => {},
+                .box => try self.boxed(job, element, physical.getIdx()),
+                else => invariant("box plan had a non-box layout in a stored image"),
+            },
+            .tuple, .record => |child_plans| switch (physical.tag) {
+                .box => try self.boxed(job, job.plan, physical.getIdx()),
+                .box_of_zst => {},
+                else => try self.children(child_plans, job.layout_idx, job.at, job.dest, false),
+            },
+            .named => |named| try self.enqueue(named.backing, job.layout_idx, job.at, job.dest),
+            .tag_union => |variants| {
+                if (physical.tag == .box) return self.boxed(job, job.plan, physical.getIdx());
+                if (physical.tag == .zst) return;
+                if (physical.tag != .tag_union) invariant("tag plan had a non-tag layout in a stored image");
+                const data = layouts.getTagUnionData(physical.getTagUnion().idx);
+                const discriminant = data.readDiscriminant(self.block.ptr + job.at, .u64);
+                const layout_variants = layouts.getTagUnionVariants(data);
+                if (discriminant >= layout_variants.len) invariant("a stored tag's discriminant exceeded its layout's variants");
+                for (variants) |variant| {
+                    if (variant.discriminant != discriminant) continue;
+                    return self.children(variant.payloads, layout_variants.get(discriminant).payload_layout, job.at, job.dest, true);
+                }
+                invariant("a stored tag did not match an explicit const variant");
+            },
+        }
+    }
+
+    /// The file the `len` bytes at block offset `at` came from, if the image
+    /// says they came from one, recorded for the copy at `dest`.
+    fn copyFile(self: *ImageCopier, at: usize, dest: Destination, len: usize) Allocator.Error!void {
+        if (len == 0) return;
+        if (self.image.fileAt(@intCast(at), len)) |digest| try self.graph.recordFile(dest, len, digest);
+    }
+
+    /// Whether a value of `plan` is one scalar, as `BuilderOf.isScalarPlan`.
+    fn isScalarPlan(self: *const ImageCopier, plan: Program.ConstPlanId) bool {
+        var current = plan;
+        while (true) switch (self.graph.program.const_plans.items[@backingInt(current)]) {
+            .scalar => return true,
+            .named => |named| current = named.backing,
+            .pending, .layout_only, .zst, .str, .list, .box, .tuple, .record, .tag_union, .fn_value, .erased_fn, .boxy_fn => return false,
+        };
+    }
+
+    fn boxed(self: *ImageCopier, job: CopyJob, child_plan: Program.ConstPlanId, child_layout: layout.Idx) Error!void {
+        const child_at = self.word(job.at);
+        const layouts = &self.graph.program.layouts;
+        const result = try self.graph.reserveAllocation(.{
+            .address = self.address(child_at),
+            .plan = child_plan,
+            .layout_idx = child_layout,
+            .count = 1,
+            .kind = .value,
+        }, self.graph.size(child_layout), self.graph.alignment(child_layout), layouts.layoutContainsRefcounted(layouts.getLayout(child_layout)), null);
+        try self.graph.relocate(job.dest, result.dest);
+        if (result.fresh) try self.enqueue(child_plan, child_layout, @intCast(child_at), result.dest);
+    }
+
+    fn children(self: *ImageCopier, plans: []const Program.ConstPlanId, idx: layout.Idx, at: usize, dest: Destination, tag_payload: bool) Allocator.Error!void {
+        if (plans.len == 0 or self.graph.size(idx) == 0) return;
+        if (tag_payload and plans.len == 1) return self.enqueue(plans[0], idx, at, dest);
+        const layouts = &self.graph.program.layouts;
+        const physical = layouts.getLayout(idx);
+        if (physical.tag != .struct_) invariant("aggregate plan had a non-struct layout in a stored image");
+        for (plans, 0..) |plan, original_index| {
+            const child_layout = layouts.getStructFieldLayoutByOriginalIndex(physical.getStruct().idx, @intCast(original_index));
+            const offset = layouts.getStructFieldOffsetByOriginalIndexAt(physical.getStruct().idx, @intCast(original_index), .u64);
+            try self.enqueue(plan, child_layout, at + offset, dest.offsetBy(offset));
+        }
+    }
+};
 const ImageBuilder = BuilderOf(ImageGraph);
 
 const Destination = frozen_graph.Destination;
@@ -866,6 +1033,65 @@ test "native root export owns list strings and preserves shared typed pointers" 
     try std.testing.expectEqualStrings(text, string_bytes.bytes[@intCast(string_relocation.addend)..]);
     const header = string_bytes.bytes[@intCast(string_relocation.addend - word_size)..][0..word_size];
     try std.testing.expectEqual(@as(usize, 0), std.mem.readInt(usize, header[0..word_size], .little));
+}
+
+test "a stored image copied part by part is the image of the value it holds" {
+    // `copyImagePart` reads the stored image, not a live value, so it is the
+    // same on every host; a 32-bit compiler host (src/build_wasm) copies a
+    // constant a value-form root reads with it.
+    const allocator = std.testing.allocator;
+    var program = try Program.Result.init(allocator, @import("base").target.TargetUsize.native);
+    defer program.deinit();
+    const str_plan: Program.ConstPlanId = @fromBackingInt(@intCast(program.const_plans.items.len));
+    try program.const_plans.append(allocator, .str);
+    const list_plan: Program.ConstPlanId = @fromBackingInt(@intCast(program.const_plans.items.len));
+    try program.const_plans.append(allocator, .{ .list = str_plan });
+    const list_layout = try program.layouts.insertList(.str);
+    const long_text = "a native compile-time string exceeding inline capacity";
+    const backing = try allocator.dupe(u8, long_text);
+    defer allocator.free(backing);
+    const long = builtins.str.RocStr{
+        .bytes = backing.ptr,
+        .length = backing.len,
+        .capacity_or_alloc_ptr = builtins.str.RocStr.encodeCapacity(backing.len),
+    };
+    // A string short enough to be held in its descriptor.
+    var short: builtins.str.RocStr = undefined;
+    const short_bytes = std.mem.asBytes(&short);
+    @memset(short_bytes, 0);
+    @memcpy(short_bytes[0..6], "inline");
+    short_bytes[short_bytes.len - 1] = builtins.str.RocStr.smallStrFlagByte(6);
+    var items = [_]builtins.str.RocStr{ long, short, long };
+    var list_value = builtins.list.RocList{
+        .bytes = @ptrCast(&items),
+        .length = items.len,
+        .capacity_or_alloc_ptr = builtins.list.RocList.encodeCapacity(items.len),
+    };
+    const shape: Program.RootShape = .{ .plan = list_plan, .ret_layout = list_layout };
+
+    var stored_graph = ImageGraph{ .allocator = allocator, .program = &program };
+    defer stored_graph.deinit();
+    const stored = try imageRootAt(&stored_graph, shape, shape, .{ .ptr = @ptrCast(&list_value) });
+
+    var copy_graph = ImageGraph{ .allocator = allocator, .program = &program };
+    defer copy_graph.deinit();
+    const dest = try copy_graph.root(copy_graph.size(list_layout), copy_graph.alignment(list_layout));
+    const view: ConstImageView = .{
+        .bytes = stored.bytes,
+        .pointers = stored.pointers,
+        .files = stored.files,
+        .alignment = stored.alignment,
+        .root_size = @intCast(copy_graph.size(list_layout)),
+        .root_type = undefined,
+        .layout_digest = undefined,
+        .digest = undefined,
+    };
+    try copyImagePart(&copy_graph, list_plan, list_layout, view, 0, dest);
+    const copied = try copy_graph.finish();
+
+    try std.testing.expectEqualSlices(u8, stored.bytes, copied.bytes);
+    try std.testing.expectEqualSlices(u32, stored.pointers, copied.pointers);
+    try std.testing.expectEqual(stored.alignment, copied.alignment);
 }
 
 test "native root export removes seamless-slice native pointers" {

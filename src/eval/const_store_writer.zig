@@ -1569,6 +1569,9 @@ const ValueFormImage = struct {
             for (image.files) |file| try self.graph.recordFile(dest.offsetBy(file.offset), file.len, .{ .bytes = file.digest });
             return;
         }
+        // A 32-bit compiler host (src/build_wasm) can't read a 64-bit image as
+        // a live value: it copies the image into this one, at the same layout.
+        if (comptime @sizeOf(usize) != 8) return NativeRootExport.copyImagePart(&self.graph, plan, layout_idx, image, 0, dest);
         // Otherwise the image, relocated into memory, is copied part by part
         // through the reading part's plan, as an evaluation reading the
         // constant leaves it to be copied: each allocation at its own place.

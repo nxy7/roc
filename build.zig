@@ -7,7 +7,7 @@ const zig_test_suites = @import("src/build/zig_test_suites.zig");
 
 /// The modules `run-test-build-wasm` checks with the compiler built as wasm
 /// (test/build-wasm).
-const build_wasm_test_modules = [_][]const u8{ "Plain.roc", "StoredRead.roc" };
+const build_wasm_test_modules = [_][]const u8{ "Plain.roc", "StoredRead.roc", "Chosen.roc" };
 const glibc_stub_build = @import("src/build/glibc_stub.zig");
 const ci_steps = @import("src/build/ci_steps.zig");
 const cache_roots = @import("src/build/cache_roots.zig");

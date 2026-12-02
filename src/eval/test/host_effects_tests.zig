@@ -240,7 +240,7 @@ pub const tests = [_]TestCase{
         \\    {}
         \\}
     ,
-        &.{expectFailed("expect failed")},
+        &.{expectFailed("expect failed at Test.roc:2:5: 1 == 0")},
         .returned,
     ),
     exprTest(
@@ -634,7 +634,7 @@ pub const tests = [_]TestCase{
         \\    {}
         \\}
     ,
-        &.{ expectFailed("expect failed"), dbg("\"after\"") },
+        &.{ expectFailed("expect failed at Test.roc:2:5: 1 == 0"), dbg("\"after\"") },
         .returned,
     ),
     exprTest(
@@ -646,7 +646,34 @@ pub const tests = [_]TestCase{
         \\    {}
         \\}
     ,
-        &.{ dbg("\"before\""), expectFailed("expect failed"), dbg("\"after\"") },
+        &.{ dbg("\"before\""), expectFailed("expect failed at Test.roc:3:5: 1 == 0"), dbg("\"after\"") },
+        .returned,
+    ),
+    exprTest(
+        "host effects: failed expect names its place and its condition on one line",
+        \\{
+        \\    x = 2.I64
+        \\    expect
+        \\        x
+        \\        == 3.I64
+        \\    {}
+        \\}
+    ,
+        &.{expectFailed("expect failed at Test.roc:3:5: x == 3.I64")},
+        .returned,
+    ),
+    exprTest(
+        "host effects: failed expect as a branch's value names its place and condition",
+        \\{
+        \\    x = 2.I64
+        \\    if x > 0.I64 {
+        \\        expect x == 3.I64
+        \\    } else {
+        \\        {}
+        \\    }
+        \\}
+    ,
+        &.{expectFailed("expect failed at Test.roc:4:9: x == 3.I64")},
         .returned,
     ),
     exprTest(
@@ -711,7 +738,7 @@ pub const tests = [_]TestCase{
         \\    {}
         \\}
     ,
-        &.{expectFailed("expect failed")},
+        &.{expectFailed("expect failed at Test.roc:2:5: 1 == 0")},
         .returned,
     ),
     exprTest(

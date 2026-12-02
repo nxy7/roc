@@ -11968,6 +11968,16 @@ const WasmFastLink = struct {
             reporter.fail();
             return err;
         } else null;
+        // The images, for the compiler built as wasm (src/build_wasm), which
+        // can't make them: making them takes `wasm-ld -r`.
+        if (args.wasm_images) |dir| {
+            ctx.coreCtx().makePath(dir) catch return ctx.fail(.{ .file_write_failed = .{ .path = dir, .err = error.AccessDenied } });
+            for ([_]struct { []const u8, ?backend.wasm.WasmUnitImage.View }{ .{ "support.rbwu", support }, .{ "host.rbwu", host } }) |entry| {
+                const view = entry[1] orelse continue;
+                const path = try std.fs.path.join(ctx.arena, &.{ dir, entry[0] });
+                backend.writeFileWindowsAvSafe(ctx.io.std_io, path, view.bytes) catch |err| return ctx.fail(.{ .file_write_failed = .{ .path = path, .err = err } });
+            }
+        }
 
         const library = units.library;
         const unit_views = try ctx.gpa.alloc(backend.wasm.WasmUnitImage.View, library.images.len + 1);

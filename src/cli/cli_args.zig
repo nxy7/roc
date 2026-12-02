@@ -233,6 +233,7 @@ pub const BuildArgs = struct {
     max_threads: ?usize = null, // max worker threads (null = auto, 1 = single-threaded)
     wasm_memory: ?u64 = null, // initial memory size for WASM targets (default: sized from data segments plus the stack)
     wasm_stack_size: ?u64 = null, // stack size for WASM targets (default: 8MB)
+    wasm_images: ?[]const u8 = null, // write the support and host images a wasm dev build links with into this directory
     require_executable_output: bool = false, // reject static/shared library targets
     require_host_runnable_output: bool = false, // internal: reject targets that cannot run on this host
     suppress_build_status: bool = false, // suppress "Built..." output (used by `roc` execution)
@@ -922,6 +923,7 @@ const commands = [_]Command{
             .{ .name = "--watch", .field = "watch", .help = "Rebuild when source inputs change" },
             jobs_flag,
             .{ .name = "--wasm-memory", .form = .attached, .field = "wasm_memory", .value_name = "<bytes>", .int = IntRule.bytes(wasm_memory.memory_size), .help = std.fmt.comptimePrint("Initial memory size for WASM targets in bytes, a multiple of {d} (default: sized from data segments plus the stack)", .{wasm_memory.memory_size.multiple_of}) },
+            .{ .name = "--wasm-images", .form = .attached, .field = "wasm_images", .value_name = "<dir>", .help = "Write the support and host images a wasm32 dev build links with into <dir> (support.rbwu, host.rbwu), for the compiler built as wasm" },
             .{ .name = "--wasm-stack-size", .form = .attached, .field = "wasm_stack_size", .value_name = "<bytes>", .int = IntRule.bytes(wasm_memory.stack_size), .help = std.fmt.comptimePrint("Stack size for WASM targets in bytes, a multiple of {d} (default: {d} = {d}MB)", .{ wasm_memory.stack_size.multiple_of, linker.DEFAULT_WASM_STACK_SIZE, linker.DEFAULT_WASM_STACK_SIZE / bytes_per_mb }) },
         }),
         .resolve = .limits_and_replace_deps,
@@ -3114,6 +3116,11 @@ test "issue 13368: integer flags reject every value their stated requirement exc
         try testing.expectEqual(@as(?u64, 16), result.build.wasm_stack_size);
     }
     {
+        const result = try parse(gpa, testing.io, &.{ "build", "--target=wasm32", "--wasm-images=images" });
+        defer result.deinit(gpa);
+        try testing.expectEqualStrings("images", result.build.wasm_images.?);
+    }
+    {
         const result = try parse(gpa, testing.io, &.{ "build", "--wasm-memory=4294967296", "--wasm-stack-size=4294967280" });
         defer result.deinit(gpa);
         try testing.expectEqual(@as(?u64, 4294967296), result.build.wasm_memory);
@@ -3296,6 +3303,7 @@ test "golden help: roc build --help" {
         \\      --watch                        Rebuild when source inputs change
         \\  -j, --jobs=<N>                     Max worker threads for parallel compilation (default: auto-detect CPU count)
         \\      --wasm-memory=<bytes>          Initial memory size for WASM targets in bytes, a multiple of 65536 (default: sized from data segments plus the stack)
+        \\      --wasm-images=<dir>            Write the support and host images a wasm32 dev build links with into <dir> (support.rbwu, host.rbwu), for the compiler built as wasm
         \\      --wasm-stack-size=<bytes>      Stack size for WASM targets in bytes, a multiple of 16 (default: 8388608 = 8MB)
         \\      --replace-dep OLD NEW    Load NEW wherever a dependency declares exactly OLD, for this invocation only.
         \\                               Each is a complete package URL or a path to a root .roc file; repeatable.

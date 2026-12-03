@@ -327,7 +327,9 @@ const Writer = struct {
             .comptime_value => |value| try self.child(value.initializer),
             .typed_boundary => |boundary| try self.child(boundary.value),
             .row_widen => |widen| try self.child(widen.value),
-            .nominal, .dbg, .expect => |value| try self.child(value),
+            .nominal, .dbg => |value| try self.child(value),
+            // The format writes an expect's condition, not its failure message.
+            .expect => |expect| try self.child(expect.cond),
             inline .expect_err, .literal_rejected => |failure| try self.child(failure.msg),
             .list, .tuple => |items| try self.exprs(source.exprSpan(items)),
             .record => |span| try self.fields(source.fieldExprSpan(span)),
@@ -537,7 +539,8 @@ const Writer = struct {
                 try self.child(binding.value);
                 try self.print(" {d}", .{@intFromBool(binding.recursive)});
             },
-            .expr, .expect, .dbg => |value| try self.child(value),
+            .expr, .dbg => |value| try self.child(value),
+            .expect => |expect| try self.child(expect.cond),
             .return_ => |ret| {
                 try self.child(ret.value);
                 try self.id(ret.target);

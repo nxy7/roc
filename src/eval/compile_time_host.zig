@@ -506,9 +506,11 @@ fn rocDbg(roc_ops: *RocOps, bytes: [*]const u8, len: usize) callconv(.c) void {
     self.appendEvent(.dbg, bytes[0..len]);
 }
 
-fn rocExpectFailed(roc_ops: *RocOps, bytes: [*]const u8, len: usize) callconv(.c) void {
+/// The message is for a running program's host. A compile-time failure's
+/// report shows the expect and its place itself, from the failure point.
+fn rocExpectFailed(roc_ops: *RocOps, _: [*]const u8, _: usize) callconv(.c) void {
     const self: *CompileTimeHost = @ptrCast(@alignCast(roc_ops.env));
-    self.appendExpectFailedEvent(bytes[0..len], self.currentFailurePoint(@frameAddress()));
+    self.appendExpectFailedEvent("expect failed", self.currentFailurePoint(@frameAddress()));
 }
 
 fn rocCrashed(roc_ops: *RocOps, bytes: [*]const u8, len: usize) callconv(.c) void {

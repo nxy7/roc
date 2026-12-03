@@ -10035,7 +10035,7 @@ fn listLoop(f: *UniquenessTest, flag: LIR.LocalId, state: LIR.LocalId, rebinds: 
     return f.store.addCFStmt(.{ .join = .{
         .id = join_id,
         .params = try f.store.addLocalSpan(&.{state}),
-        .body = try f.store.addCFStmt(.{ .expect = .{ .condition = state, .next = body } }, .test_fixture),
+        .body = try f.store.addCFStmt(.{ .expect = .{ .condition = state, .message = try f.store.insertString("expect failed"), .next = body } }, .test_fixture),
         .remainder = if (entry) |value|
             try f.store.addCFStmt(.{ .set_local = .{ .target = state, .value = value, .mode = .initialize_join_param, .next = jump } }, .test_fixture)
         else

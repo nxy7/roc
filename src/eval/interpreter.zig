@@ -2852,8 +2852,9 @@ pub const Interpreter = struct {
                             self.invariantFailed("test expect reached the interpreter without an observer", .{});
                         observer.observe(observer.context, site, cond_value != 0);
                     } else if (cond_value == 0) {
+                        // A compile-time failure's report shows the expect and its place itself.
                         try self.roc_env.recordExpectFailure("expect failed", self.store.stmtRegion(current), self.store.stmtLoc(current));
-                        self.roc_ops.expectFailed("expect failed");
+                        self.roc_ops.expectFailed(self.store.getString(expect_stmt.message));
                     }
                     current = expect_stmt.next;
                 },

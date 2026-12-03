@@ -385,7 +385,8 @@ pub const Index = struct {
                     const use: Use = if (let_.recursive) .{ .rec_pattern = let_.pat } else .{ .pattern = let_.pat };
                     try tasks.append(gpa, .{ .expr = .{ .id = let_.value, .use = use } });
                 },
-                .expr, .expect, .dbg => |e| try tasks.append(gpa, .{ .expr = .{ .id = e, .use = .stop } }),
+                .expr, .dbg => |e| try tasks.append(gpa, .{ .expr = .{ .id = e, .use = .stop } }),
+                .expect => |expect| try tasks.append(gpa, .{ .expr = .{ .id = expect.cond, .use = .stop } }),
                 .return_ => |ret| {
                     try self.returns[raw_fn].append(gpa, ret.value);
                     try tasks.append(gpa, .{ .expr = .{ .id = ret.value, .use = .result } });
@@ -559,7 +560,8 @@ pub const Index = struct {
                             for (0..ops.len) |i| try push(&tasks, gpa, GuardedList.at(ops, i).value, .stop);
                         }
                     },
-                    .dbg, .expect => |v| try push(&tasks, gpa, v, .stop),
+                    .dbg => |v| try push(&tasks, gpa, v, .stop),
+                    .expect => |expect| try push(&tasks, gpa, expect.cond, .stop),
                     .list => |span| {
                         const is = p.exprSpan(span);
                         for (0..is.len) |i| try push(&tasks, gpa, GuardedList.at(is, i), .stop);
@@ -1425,7 +1427,8 @@ const PathReads = struct {
             .stmt => |stmt| switch (p.getStmt(stmt)) {
                 .let_ => |let_| return try self.bindValue(site, let_.pat, let_.value) orelse
                     self.enter(site, .{ .expr = let_.value }),
-                .expr, .expect, .dbg => |expr| return self.enter(site, .{ .expr = expr }),
+                .expr, .dbg => |expr| return self.enter(site, .{ .expr = expr }),
+                .expect => |expect| return self.enter(site, .{ .expr = expect.cond }),
                 .return_ => |ret| return self.enter(site, .{ .expr = ret.value }),
                 .uninitialized => return false,
                 .crash, .checked_error => return true,

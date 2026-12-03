@@ -458,3 +458,76 @@ pub const ComptimeRootRead = extern struct {
     module: [32]u8,
     root: u32,
 };
+
+/// The longest condition text an inline expect's failure message quotes.
+/// Longer conditions are cut at a character boundary and end in `...`.
+pub const inline_expect_condition_limit: usize = 120;
+
+/// What a failed inline `expect` reports to the host's `roc_expect_failed`:
+/// where the `expect` is and what its condition says, as one plain-text line.
+///
+///     expect failed at Notes.roc:12:5: page.status == 200
+///
+/// `module_name` is the module's bare name, whose file is `<name>.roc`;
+/// `loc` is where the `expect` starts (`none` drops the location); and
+/// `condition` is the condition's source text, whose whitespace runs become
+/// single spaces so a condition written over several lines reads on one.
+/// The lowering that still has the module's source builds the message once,
+/// so no later stage or backend needs the source (design.md: every stage
+/// consumes explicit data).
+pub fn inlineExpectFailedMessage(
+    allocator: std.mem.Allocator,
+    module_name: []const u8,
+    loc: base.SourceLoc,
+    condition: []const u8,
+) std.mem.Allocator.Error![]u8 {
+    var text: std.ArrayList(u8) = .empty;
+    errdefer text.deinit(allocator);
+    try text.appendSlice(allocator, "expect failed");
+    if (loc.hasLocation()) {
+        try text.print(allocator, " at {s}.roc:{d}:{d}", .{ module_name, loc.line, loc.column });
+    }
+    const trimmed = std.mem.trim(u8, condition, " \t\r\n");
+    if (trimmed.len == 0) return try text.toOwnedSlice(allocator);
+    try text.appendSlice(allocator, ": ");
+    const start = text.items.len;
+    var in_space = false;
+    for (trimmed) |byte| {
+        if (byte == ' ' or byte == '\t' or byte == '\r' or byte == '\n') {
+            in_space = true;
+            continue;
+        }
+        if (in_space) try text.append(allocator, ' ');
+        in_space = false;
+        try text.append(allocator, byte);
+    }
+    if (text.items.len - start > inline_expect_condition_limit) {
+        var end = start + inline_expect_condition_limit;
+        // Cut before a UTF-8 continuation byte, never inside a character.
+        while (end > start and (text.items[end] & 0xC0) == 0x80) end -= 1;
+        text.shrinkRetainingCapacity(end);
+        try text.appendSlice(allocator, "...");
+    }
+    return try text.toOwnedSlice(allocator);
+}
+
+test "inlineExpectFailedMessage names the expect's place and its condition on one line" {
+    const allocator = std.testing.allocator;
+    const plain = try inlineExpectFailedMessage(allocator, "Notes", base.SourceLoc.at(0, 12, 5), "page.status == 200");
+    defer allocator.free(plain);
+    try std.testing.expectEqualStrings("expect failed at Notes.roc:12:5: page.status == 200", plain);
+
+    const spread = try inlineExpectFailedMessage(allocator, "Main", base.SourceLoc.at(0, 3, 5), "\n  a ==\n        b  ");
+    defer allocator.free(spread);
+    try std.testing.expectEqualStrings("expect failed at Main.roc:3:5: a == b", spread);
+
+    const nowhere = try inlineExpectFailedMessage(allocator, "Main", base.SourceLoc.none, "x");
+    defer allocator.free(nowhere);
+    try std.testing.expectEqualStrings("expect failed: x", nowhere);
+
+    const long_condition: [200]u8 = @splat('x');
+    const long = try inlineExpectFailedMessage(allocator, "M", base.SourceLoc.at(0, 1, 1), &long_condition);
+    defer allocator.free(long);
+    const kept: [inline_expect_condition_limit]u8 = @splat('x');
+    try std.testing.expectEqualStrings("expect failed at M.roc:1:1: " ++ kept ++ "...", long);
+}

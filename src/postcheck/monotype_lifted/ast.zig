@@ -30,6 +30,7 @@ pub fn ProgramSpanBorrow(comptime T: type, comptime field_name: []const u8) type
 
 /// Identifier for an expression in Monotype Lifted IR.
 pub const ExprId = Mono.ExprId;
+pub const ExpectExpr = Mono.ExpectExpr;
 /// Identifier for a pattern in Monotype Lifted IR.
 pub const PatId = Mono.PatId;
 /// Identifier for a statement in Monotype Lifted IR.
@@ -2363,7 +2364,8 @@ pub fn appendChildren(allocator: std.mem.Allocator, program: *const Program, exp
         .comptime_value => |value| try sink.one(value.initializer),
         .typed_boundary => |boundary| try sink.one(boundary.value),
         .row_widen => |widen| try sink.one(widen.value),
-        .nominal, .dbg, .expect => |child| try sink.one(child),
+        .nominal, .dbg => |child| try sink.one(child),
+        .expect => |expect| try sink.one(expect.cond),
         .return_ => |ret| try sink.one(ret.value),
         .expect_err => |expect_err| try sink.one(expect_err.msg),
         .literal_rejected => |rejected| try sink.one(rejected.msg),
@@ -2447,7 +2449,8 @@ pub fn appendChildren(allocator: std.mem.Allocator, program: *const Program, exp
 pub fn appendStmtChildren(allocator: std.mem.Allocator, program: *const Program, stmt_id: StmtId, out: *std.ArrayList(ExprChild)) std.mem.Allocator.Error!void {
     switch (program.getStmt(stmt_id)) {
         .let_ => |let_| try out.append(allocator, .{ .expr = let_.value }),
-        .expr, .expect, .dbg => |expr| try out.append(allocator, .{ .expr = expr }),
+        .expr, .dbg => |expr| try out.append(allocator, .{ .expr = expr }),
+        .expect => |expect| try out.append(allocator, .{ .expr = expect.cond }),
         .return_ => |ret| try out.append(allocator, .{ .expr = ret.value }),
         .uninitialized, .crash, .checked_error => {},
     }

@@ -301,7 +301,12 @@ withdraw = |balance, amount| {
 If an inline `expect`'s condition evaluates to `False`, the failure is reported, and then
 the program continues running as if the `expect` had not been there. (Unlike
 [`crash`](#crash), a failed `expect` does not stop the program.) Exactly how the failure is
-reported is up to the platform.
+reported is up to the platform. The platform gets a message that says which `expect` failed, by its
+file, line and column, and quotes its condition:
+
+```
+expect failed at Bank.roc:2:5: amount <= balance
+```
 
 Inline `expect`s are for catching bugs during development, so they are omitted from optimized
 builds (such as the default for `roc build`). As such, programs should never depend on

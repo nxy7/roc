@@ -795,7 +795,8 @@ const Lifter = struct {
         const stmt = self.output.getStmt(stmt_id);
         const value: ?Mono.ExprId = switch (stmt) {
             .let_ => |let_| let_.value,
-            .expr, .expect, .dbg => |expr| expr,
+            .expr, .dbg => |expr| expr,
+            .expect => |expect| expect.cond,
             .return_ => |ret| ret.value,
             .uninitialized, .crash, .checked_error => null,
         };
@@ -890,8 +891,8 @@ const Lifter = struct {
             .row_widen => |widen| try children.child(widen.value),
             .nominal,
             .dbg,
-            .expect,
             => |child| try children.child(child),
+            .expect => |expect| try children.child(expect.cond),
             .return_ => |ret| try children.child(ret.value),
             .expect_err => |expect_err| try children.child(expect_err.msg),
             .literal_rejected => |rejected| try children.child(rejected.msg),
@@ -1857,9 +1858,9 @@ fn CaptureWalk(comptime Visitor: type) type {
                     }
                 },
                 .expr,
-                .expect,
                 .dbg,
                 => |expr| try walk.child(expr, ctx),
+                .expect => |expect| try walk.child(expect.cond, ctx),
                 .return_ => |ret| try walk.child(ret.value, ctx),
                 .crash, .checked_error => {},
             }
@@ -1909,8 +1910,8 @@ fn CaptureWalk(comptime Visitor: type) type {
                 .row_widen => |widen| try walk.child(widen.value, ctx),
                 .nominal,
                 .dbg,
-                .expect,
                 => |inner| try walk.child(inner, ctx),
+                .expect => |expect| try walk.child(expect.cond, ctx),
                 .return_ => |ret| try walk.child(ret.value, ctx),
                 .expect_err => |expect_err| try walk.child(expect_err.msg, ctx),
                 .literal_rejected => |rejected| try walk.child(rejected.msg, ctx),

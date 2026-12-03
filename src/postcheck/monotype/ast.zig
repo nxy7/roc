@@ -1605,7 +1605,7 @@ pub const ExprData = union(enum(u8)) {
     comptime_exhaustiveness_failed: ComptimeSiteId,
     dbg: ExprId,
     expect_err: ExpectErrExpr,
-    expect: ExprId,
+    expect: ExpectExpr,
     literal_rejected: LiteralRejected,
 
     /// Whether evaluating an expression of this form transfers control
@@ -1745,6 +1745,15 @@ pub const LiteralRejected = struct {
 /// The Err arm of a `?` operator used directly inside a top-level `expect`.
 /// Fails the enclosing expect at runtime with the pre-composed message and
 /// the source region of the `?` itself. Never returns.
+/// An inline `expect`: the condition it checks and what it reports when the
+/// condition is false.
+pub const ExpectExpr = struct {
+    cond: ExprId,
+    /// The host's `roc_expect_failed` message, naming the expect's place and
+    /// its condition's source (`Common.inlineExpectFailedMessage`).
+    message: StringLiteralId,
+};
+
 pub const ExpectErrExpr = struct {
     /// String-typed expression producing the failure message (includes the
     /// rendered Err value).
@@ -1867,7 +1876,7 @@ pub const Stmt = union(enum(u8)) {
         comptime_site: collections.OptionalId(ComptimeSiteId) = .none,
     },
     expr: ExprId,
-    expect: ExprId,
+    expect: ExpectExpr,
     dbg: ExprId,
     return_: Return,
     crash: StringLiteralId,

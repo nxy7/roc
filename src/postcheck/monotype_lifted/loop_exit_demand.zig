@@ -181,7 +181,8 @@ pub const Inventory = struct {
                         if (!let_.recursive) try self.binding(let_.pat, let_.value);
                         try stack.append(self.allocator, .{ .expr = let_.value });
                     },
-                    .expr, .expect, .dbg => |expr| try stack.append(self.allocator, .{ .expr = expr }),
+                    .expr, .dbg => |expr| try stack.append(self.allocator, .{ .expr = expr }),
+                    .expect => |expect| try stack.append(self.allocator, .{ .expr = expect.cond }),
                     .return_ => |ret| try stack.append(self.allocator, .{ .expr = ret.value }),
                     .uninitialized, .crash, .checked_error => {},
                 },

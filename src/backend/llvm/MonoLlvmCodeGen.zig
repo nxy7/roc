@@ -5233,7 +5233,7 @@ pub const MonoLlvmCodeGen = struct {
                 try work.append(wa, .{ .node = debug_stmt.next });
             },
             .expect => |expect_stmt| {
-                try self.emitExpect(expect_stmt.condition, expect_stmt.site);
+                try self.emitExpect(expect_stmt.condition, expect_stmt.message, expect_stmt.site);
                 try work.append(wa, .{ .node = expect_stmt.next });
             },
             .runtime_error => {
@@ -10198,7 +10198,7 @@ pub const MonoLlvmCodeGen = struct {
         _ = wip.retVoid() catch return error.OutOfMemory;
     }
 
-    fn emitExpect(self: *MonoLlvmCodeGen, condition: LocalId, site: ?lir.LIR.ExpectSiteId) Error!void {
+    fn emitExpect(self: *MonoLlvmCodeGen, condition: LocalId, message: Base.StringLiteral.Idx, site: ?lir.LIR.ExpectSiteId) Error!void {
         try self.materializeLocalIfDeferred(condition);
         const wip = self.wip orelse return error.CompilationFailed;
         const ok_block = wip.block(0, "expect_ok") catch return error.OutOfMemory;
@@ -10215,7 +10215,7 @@ pub const MonoLlvmCodeGen = struct {
             try brAndEnter(wip, done_block);
             return;
         }
-        try self.emitStaticRocOpsMessageCall(.expect_failed, "expect failed");
+        try self.emitStaticRocOpsMessageCall(.expect_failed, self.store.getString(message));
         try brAndEnter(wip, ok_block);
     }
 

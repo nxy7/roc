@@ -2800,8 +2800,9 @@ pub const Interpreter = struct {
                             self.invariantFailed("test expect reached the interpreter without an observer", .{});
                         observer.observe(observer.context, site, cond_value != 0);
                     } else if (cond_value == 0) {
-                        try self.roc_env.recordExpectFailure("expect failed", self.store.stmtRegion(current), self.store.stmtLoc(current));
-                        self.roc_ops.expectFailed("expect failed");
+                        const message = self.store.getString(expect_stmt.message);
+                        try self.roc_env.recordExpectFailure(message, self.store.stmtRegion(current), self.store.stmtLoc(current));
+                        self.roc_ops.expectFailed(message);
                     }
                     current = expect_stmt.next;
                 },

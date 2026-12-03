@@ -2316,7 +2316,8 @@ const Solver = struct {
                         return null;
                     },
                     .let_ => |let_| return .{ .expr = .{ .id = let_.value } },
-                    .expr, .expect, .dbg => |expr| return .{ .expr = .{ .id = expr } },
+                    .expr, .dbg => |expr| return .{ .expr = .{ .id = expr } },
+                    .expect => |expect| return .{ .expr = .{ .id = expect.cond } },
                     .return_ => |ret| return .{ .expr = .{ .id = ret.value } },
                     .crash, .checked_error => return null,
                 }
@@ -2647,8 +2648,11 @@ const Solver = struct {
                 if (cursor == 0) return .{ .expr = .{ .id = ret.value } };
                 try self.relateReturnedExpr(ret.value, try self.returnTargetTy(ret.target));
             },
-            .dbg, .expect => |child| {
+            .dbg => |child| {
                 if (cursor == 0) return .{ .expr = .{ .id = child } };
+            },
+            .expect => |expect| {
+                if (cursor == 0) return .{ .expr = .{ .id = expect.cond } };
             },
             .expect_err => |err| {
                 if (cursor == 0) return .{ .expr = .{ .id = err.msg } };

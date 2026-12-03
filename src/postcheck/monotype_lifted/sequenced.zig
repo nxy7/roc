@@ -122,7 +122,7 @@ const Checker = struct {
                     transfers.* = data.transfersControl();
                 },
                 .dbg => |value| try self.push(value, .joined),
-                .expect => |condition| try self.push(condition, .scope),
+                .expect => |expect| try self.push(expect.cond, .scope),
                 .return_ => |ret| {
                     try self.push(ret.value, .joined);
                     transfers.* = true;
@@ -223,7 +223,7 @@ const Checker = struct {
             .return_ => |ret| try self.push(ret.value, .joined),
             .static_data_candidate => |candidate| if (candidate.value.subexpression()) |value| try self.push(value, .scope),
             .comptime_value => |candidate| try self.push(candidate.initializer, .scope),
-            .expect => |condition| try self.push(condition, .scope),
+            .expect => |expect| try self.push(expect.cond, .scope),
             .join_point => |join| {
                 try self.push(join.body, .scope);
                 try self.push(join.remainder, .scope);

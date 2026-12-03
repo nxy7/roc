@@ -8715,7 +8715,7 @@ fn generateCFStmtNode(self: *Self, work: *std.ArrayList(StmtWork), wa: Allocator
             self.currentCode().append(self.allocator, 0x40) catch return error.OutOfMemory;
             self.cf_depth += 1;
 
-            try self.emitRocStaticStringCall(.expect_failed, "expect failed");
+            try self.emitRocStaticStringCall(.expect_failed, self.store.getString(expect_stmt.message));
 
             self.currentCode().append(self.allocator, Op.end) catch return error.OutOfMemory;
             self.cf_depth -= 1;

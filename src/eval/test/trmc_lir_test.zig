@@ -1637,7 +1637,7 @@ test "tail-call proof rejects an intervening effect and a forwarding cycle" {
         const suffix = if (cycle)
             try store.addCFStmt(.{ .jump = .{ .target = join_id } }, .test_fixture)
         else
-            try store.addCFStmt(.{ .expect = .{ .condition = cond, .next = ret } }, .test_fixture);
+            try store.addCFStmt(.{ .expect = .{ .condition = cond, .message = try store.insertString("expect failed"), .next = ret } }, .test_fixture);
         const call = try store.addCFStmt(.{ .assign_call = .{
             .target = result,
             .proc = proc,

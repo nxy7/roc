@@ -2841,7 +2841,8 @@ const Pass = struct {
     fn stmtIsWrapperShaped(self: *Pass, arena: Allocator, stmt_id: Ast.StmtId) Allocator.Error!bool {
         const value = switch (self.program.getStmt(stmt_id)) {
             .let_ => |let_| let_.value,
-            .expr, .expect, .dbg => |expr| expr,
+            .expr, .dbg => |expr| expr,
+            .expect => |expect| expect.cond,
             .uninitialized, .return_, .crash, .checked_error => return false,
         };
         switch (self.program.getExpr(value).data) {
@@ -6548,9 +6549,9 @@ const Cloner = struct {
                     .region = expect_err.region,
                 } });
             },
-            .expect => |child| {
-                if (cursor == 0) return .{ .call = .{ .expr = child } };
-                return self.finishPlainData(task, expr, .{ .expect = input.?.get(.expr) });
+            .expect => |expect| {
+                if (cursor == 0) return .{ .call = .{ .expr = expect.cond } };
+                return self.finishPlainData(task, expr, .{ .expect = .{ .cond = input.?.get(.expr), .message = expect.message } });
             },
             .literal_rejected => |rejected| {
                 if (cursor == 0) return .{ .call = .{ .expr = rejected.msg } };
@@ -10743,9 +10744,9 @@ const Cloner = struct {
                 if (cursor == 0) return .{ .call = .{ .expr = expr } };
                 return try self.finishStmt(task, .{ .expr = input.?.get(.expr) });
             },
-            .expect => |expr| {
-                if (cursor == 0) return .{ .call = .{ .expr = expr } };
-                return try self.finishStmt(task, .{ .expect = input.?.get(.expr) });
+            .expect => |expect| {
+                if (cursor == 0) return .{ .call = .{ .expr = expect.cond } };
+                return try self.finishStmt(task, .{ .expect = .{ .cond = input.?.get(.expr), .message = expect.message } });
             },
             .dbg => |expr| {
                 if (cursor == 0) return .{ .call = .{ .expr = expr } };
@@ -11491,9 +11492,9 @@ const Cloner = struct {
                         try task.items.append(allocator, .{ .bind_value = .{ .pat = let_.pat, .value = let_.value, .recursive = let_.recursive } });
                     },
                     .expr,
-                    .expect,
                     .dbg,
                     => |expr| try task.items.append(allocator, .{ .expr = expr }),
+                    .expect => |expect| try task.items.append(allocator, .{ .expr = expect.cond }),
                     .return_ => |ret| try task.items.append(allocator, .{ .expr = ret.value }),
                     .uninitialized => |pat| try task.items.append(allocator, .{ .shadow_pat = pat }),
                     .crash, .checked_error => {},
@@ -11571,8 +11572,8 @@ const Cloner = struct {
             .row_widen => |widen| try items.append(allocator, .{ .expr = widen.value }),
             .nominal,
             .dbg,
-            .expect,
             => |child| try items.append(allocator, .{ .expr = child }),
+            .expect => |expect| try items.append(allocator, .{ .expr = expect.cond }),
             .return_ => |ret| try items.append(allocator, .{ .expr = ret.value }),
             .expect_err => |expect_err| try items.append(allocator, .{ .expr = expect_err.msg }),
             .literal_rejected => |rejected| try items.append(allocator, .{ .expr = rejected.msg }),
@@ -14467,9 +14468,9 @@ const BodyLocalScope = struct {
                         try walk.push(.{ .bind_pat = let_.pat });
                     },
                     .expr,
-                    .expect,
                     .dbg,
                     => |expr| try walk.push(.{ .expr = expr }),
+                    .expect => |expect| try walk.push(.{ .expr = expect.cond }),
                     .return_ => |ret| try walk.push(.{ .expr = ret.value }),
                     .crash, .checked_error => {},
                 },
@@ -14515,8 +14516,8 @@ const BodyLocalScope = struct {
                 .row_widen => |widen| try walk.push(.{ .expr = widen.value }),
                 .nominal,
                 .dbg,
-                .expect,
                 => |child| try walk.push(.{ .expr = child }),
+                .expect => |expect| try walk.push(.{ .expr = expect.cond }),
                 .return_ => |ret| try walk.push(.{ .expr = ret.value }),
                 .expect_err => |expect_err| try walk.push(.{ .expr = expect_err.msg }),
                 .literal_rejected => |rejected| try walk.push(.{ .expr = rejected.msg }),
@@ -15020,7 +15021,8 @@ fn captureOperandSpanCallsFn(allocator: Allocator, program: *const Ast.Program, 
 fn stmtCallsFn(allocator: Allocator, program: *const Ast.Program, stmt_id: Ast.StmtId, fn_id: Ast.FnId) Allocator.Error!bool {
     return switch (program.getStmt(stmt_id)) {
         .let_ => |let_| exprCallsFn(allocator, program, let_.value, fn_id),
-        .expr, .expect, .dbg => |expr| exprCallsFn(allocator, program, expr, fn_id),
+        .expr, .dbg => |expr| exprCallsFn(allocator, program, expr, fn_id),
+        .expect => |expect| exprCallsFn(allocator, program, expect.cond, fn_id),
         .return_ => |ret| exprCallsFn(allocator, program, ret.value, fn_id),
         .uninitialized, .crash, .checked_error => false,
     };

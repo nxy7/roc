@@ -2492,7 +2492,8 @@ const Lowerer = struct {
                                 try self.add(.{ .pattern = let_.pat });
                                 try self.add(.{ .expr = let_.value });
                             },
-                            .expr, .expect, .dbg => |expr| try self.add(.{ .expr = expr }),
+                            .expr, .dbg => |expr| try self.add(.{ .expr = expr }),
+                            .expect => |expect| try self.add(.{ .expr = expect.cond }),
                             .return_ => |ret| try self.add(.{ .expr = ret.value }),
                             .crash, .checked_error => {},
                         }
@@ -2620,7 +2621,8 @@ const Lowerer = struct {
                     for (view.fieldExprSpan(update.fields)) |field| try self.add(.{ .expr = field.value });
                 },
                 .tag => |tag| try self.addExprs(tag.payloads),
-                .nominal, .dbg, .expect => |child| try self.add(.{ .expr = child }),
+                .nominal, .dbg => |child| try self.add(.{ .expr = child }),
+                .expect => |expect| try self.add(.{ .expr = expect.cond }),
                 .fn_ref => |ref| for (view.captureOperandSpan(ref.captures)) |capture| {
                     try self.add(.{ .expr = capture.value });
                 },
@@ -7713,10 +7715,10 @@ const Lowerer = struct {
                 } }, where.source());
                 break :blk .{ .tail = exprTask(where, message, rejected.msg, null, crash_stmt) };
             },
-            .expect => |child| if (self.inline_expects == .omit)
+            .expect => |expect| if (self.inline_expects == .omit)
                 .{ .ret = try self.assignZst(where, target, next) }
             else
-                try self.expectStmtStep(where, child, try self.assignZst(where, target, next)),
+                try self.expectStmtStep(where, expect, try self.assignZst(where, target, next)),
         };
     }
 
@@ -7736,10 +7738,12 @@ const Lowerer = struct {
         return .{ .chain = .{ .where = where, .items = items, .current = next } };
     }
 
-    fn expectStmtStep(self: *Lowerer, where: LowerSite, child: Lifted.ExprId, next: LIR.CFStmtId) Common.LowerError!LowerStep {
+    fn expectStmtStep(self: *Lowerer, where: LowerSite, expect: Lifted.ExpectExpr, next: LIR.CFStmtId) Common.LowerError!LowerStep {
+        const child = expect.cond;
         const cond = try self.addTemp(try self.lowerExprTy(child));
         const expect_stmt = try self.result.store.addCFStmt(.{ .expect = .{
             .condition = cond,
+            .message = try self.result.store.insertString(self.stringLiteralText(expect.message)),
             .site = self.expectSite(where),
             .next = next,
         } }, where.source());
@@ -9857,7 +9861,7 @@ const Lowerer = struct {
                 const temp = try self.addTemp(try self.lowerExprTy(expr_id));
                 break :blk .{ .tail = exprTask(where, temp, expr_id, null, next) };
             },
-            .expect => |expr_id| if (self.inline_expects == .omit) .{ .ret = next } else try self.expectStmtStep(where, expr_id, next),
+            .expect => |expect| if (self.inline_expects == .omit) .{ .ret = next } else try self.expectStmtStep(where, expect, next),
             .dbg => |expr_id| blk: {
                 const temp = try self.addTemp(try self.lowerExprTy(expr_id));
                 const debug_stmt = try self.result.store.addCFStmt(.{ .debug = .{ .message = temp, .next = next } }, where.source());

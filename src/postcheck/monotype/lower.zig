@@ -619,7 +619,8 @@ const ComptimeDemandState = struct {
         switch (view.stmts[@backingInt(stmt)]) {
             .uninitialized, .crash, .checked_error => {},
             .let_ => |let_| try self.pushExpr(allocator, let_.value),
-            .expr, .expect, .dbg => |expr| try self.pushExpr(allocator, expr),
+            .expr, .dbg => |expr| try self.pushExpr(allocator, expr),
+            .expect => |expect| try self.pushExpr(allocator, expect.cond),
             .return_ => |ret| try self.pushExpr(allocator, ret.value),
         }
     }
@@ -663,7 +664,8 @@ const ComptimeDemandState = struct {
                 for (view.field_exprs[update.fields.start..][0..update.fields.len]) |field| try self.pushExpr(allocator, field.value);
             },
             .tag => |tag| try self.pushExprs(allocator, view, tag.payloads),
-            .nominal, .dbg, .expect => |expr| try self.pushExpr(allocator, expr),
+            .nominal, .dbg => |expr| try self.pushExpr(allocator, expr),
+            .expect => |expect| try self.pushExpr(allocator, expect.cond),
             .let_ => |let_| {
                 try self.pushExpr(allocator, let_.value);
                 try self.pushExpr(allocator, let_.rest);
@@ -17731,6 +17733,12 @@ const DraftExpectErrExpr = struct {
     region: base.Region,
 };
 
+/// A draft `Ast.ExpectExpr`.
+const DraftExpectExpr = struct {
+    cond: DraftExprId,
+    message: DraftStringLiteralId,
+};
+
 const DraftLiteralRejected = struct {
     msg: DraftExprId,
     site: Common.LiteralRejectionSite,
@@ -17866,7 +17874,7 @@ const DraftExprData = union(enum(u8)) {
     comptime_exhaustiveness_failed: DraftComptimeSiteId,
     dbg: DraftExprId,
     expect_err: DraftExpectErrExpr,
-    expect: DraftExprId,
+    expect: DraftExpectExpr,
     literal_rejected: DraftLiteralRejected,
 };
 
@@ -17964,7 +17972,7 @@ const DraftStmt = union(enum(u8)) {
         comptime_site: collections.OptionalId(DraftComptimeSiteId) = .none,
     },
     expr: DraftExprId,
-    expect: DraftExprId,
+    expect: DraftExpectExpr,
     dbg: DraftExprId,
     return_: DraftReturn,
     crash: DraftStringLiteralId,
@@ -22174,7 +22182,7 @@ const BodyDraftStore = struct {
                 .msg = ids.expr(expect_err.msg),
                 .region = expect_err.region,
             } },
-            .expect => |expr| .{ .expect = ids.expr(expr) },
+            .expect => |expect| .{ .expect = .{ .cond = ids.expr(expect.cond), .message = ids.stringLiteral(expect.message) } },
             .literal_rejected => |rejected| .{ .literal_rejected = .{
                 .msg = ids.expr(rejected.msg),
                 .site = rejected.site,
@@ -22762,7 +22770,7 @@ const BodyRowCopy = struct {
                     .comptime_site = .of(if (let_.comptime_site.get()) |site| ids.comptimeSite(site) else null),
                 } },
                 .expr => |value| .{ .expr = ids.expr(value) },
-                .expect => |value| .{ .expect = ids.expr(value) },
+                .expect => |expect| .{ .expect = .{ .cond = ids.expr(expect.cond), .message = ids.stringLiteral(expect.message) } },
                 .dbg => |value| .{ .dbg = ids.expr(value) },
                 .return_ => |ret| blk: {
                     const target = self.return_tys.items[return_index];
@@ -25434,7 +25442,7 @@ const BodyContext = struct {
             .row_widen => |widen| self.exprImpossibilityProof(widen.value),
             .expect_err => |expect_err| self.exprImpossibilityProof(expect_err.msg),
             .literal_rejected => |rejected| self.exprImpossibilityProof(rejected.msg),
-            .expect => |child| if (self.builder.inline_expects == .shared) null else self.exprImpossibilityProof(child),
+            .expect => |expect| if (self.builder.inline_expects == .shared) null else self.exprImpossibilityProof(expect.cond),
         };
     }
 
@@ -25451,7 +25459,7 @@ const BodyContext = struct {
                 self.patternSuccessImpossibilityProof(let_.pat),
             }),
             .expr, .dbg => |expr| self.exprImpossibilityProof(expr),
-            .expect => |expr| if (self.builder.inline_expects == .shared) null else self.exprImpossibilityProof(expr),
+            .expect => |expect| if (self.builder.inline_expects == .shared) null else self.exprImpossibilityProof(expect.cond),
             .return_, .crash, .checked_error => try self.alwaysImpossibilityProof(),
         };
     }
@@ -25756,9 +25764,9 @@ const BodyContext = struct {
                             .return_ => |ret| ret.value,
                             // An expect's condition keeps its run-or-omit
                             // execution context.
-                            .expect => |condition| {
-                                const scoped = try self.scopedExpr(condition);
-                                try sink.list.append(self.allocator, if (scoped == condition) stmt_id else try self.addStmtLike(stmt_id, .{ .expect = scoped }));
+                            .expect => |expect| {
+                                const scoped = try self.scopedExpr(expect.cond);
+                                try sink.list.append(self.allocator, if (scoped == expect.cond) stmt_id else try self.addStmtLike(stmt_id, .{ .expect = .{ .cond = scoped, .message = expect.message } }));
                                 continue;
                             },
                             .uninitialized => {
@@ -25846,7 +25854,8 @@ const BodyContext = struct {
                     if (self.exprCarriesStatements(value)) return false;
                     terminated = exprDataTransfersControl(self.exprData(value));
                 },
-                .dbg, .expect => |value| if (self.exprCarriesStatements(value) or self.exprData(value) == .@"unreachable") return false,
+                .dbg => |value| if (self.exprCarriesStatements(value) or self.exprData(value) == .@"unreachable") return false,
+                .expect => |expect| if (self.exprCarriesStatements(expect.cond) or self.exprData(expect.cond) == .@"unreachable") return false,
                 .return_ => |ret| {
                     if (self.exprCarriesStatements(ret.value) or self.exprData(ret.value) == .@"unreachable") return false;
                     terminated = true;
@@ -26311,11 +26320,11 @@ const BodyContext = struct {
                 if (scoped == candidate.initializer) return null;
                 return try self.addRawExpr(ty, .{ .comptime_value = .{ .root = candidate.root, .initializer = scoped } });
             },
-            .expect => |condition| {
-                if (!self.exprCarriesStatements(condition)) return null;
-                const scoped = try self.scopedExpr(condition);
-                if (scoped == condition) return null;
-                return try self.addRawExpr(ty, .{ .expect = scoped });
+            .expect => |expect| {
+                if (!self.exprCarriesStatements(expect.cond)) return null;
+                const scoped = try self.scopedExpr(expect.cond);
+                if (scoped == expect.cond) return null;
+                return try self.addRawExpr(ty, .{ .expect = .{ .cond = scoped, .message = expect.message } });
             },
             .lambda => |lambda| {
                 if (!self.exprCarriesStatements(lambda.body)) return null;
@@ -26417,7 +26426,8 @@ const BodyContext = struct {
                     if (self.exprCarriesStatements(value)) return false;
                     terminated = exprDataTransfersControl(self.exprData(value));
                 },
-                .dbg, .expect => |value| if (self.exprCarriesStatements(value) or self.exprData(value) == .@"unreachable") return false,
+                .dbg => |value| if (self.exprCarriesStatements(value) or self.exprData(value) == .@"unreachable") return false,
+                .expect => |expect| if (self.exprCarriesStatements(expect.cond) or self.exprData(expect.cond) == .@"unreachable") return false,
                 .return_ => |ret| {
                     if (self.exprCarriesStatements(ret.value) or self.exprData(ret.value) == .@"unreachable") return false;
                     terminated = true;
@@ -26566,7 +26576,8 @@ const BodyContext = struct {
                 for (self.fieldExprSpan(update.fields)) |field| try children.append(allocator, field.value);
             },
             .tag => |tag| try children.appendSlice(allocator, self.exprSpan(tag.payloads)),
-            .nominal, .dbg, .expect => |value| try children.append(allocator, value),
+            .nominal, .dbg => |value| try children.append(allocator, value),
+            .expect => |expect| try children.append(allocator, expect.cond),
             .let_ => |binding| try children.appendSlice(allocator, &.{ binding.value, binding.rest }),
             .lambda => |lambda| try children.append(allocator, lambda.body),
             .fn_def => |fn_def| for (self.fnDefCaptureSpan(fn_def.captures)) |capture| try children.append(allocator, capture.value),
@@ -26626,7 +26637,8 @@ const BodyContext = struct {
         for (self.stmtSpan(span)) |stmt_id| {
             switch (self.draft.stmts.items[@backingInt(stmt_id)]) {
                 .let_ => |binding| try children.append(self.allocator, binding.value),
-                .expr, .expect, .dbg => |value| try children.append(self.allocator, value),
+                .expr, .dbg => |value| try children.append(self.allocator, value),
+                .expect => |expect| try children.append(self.allocator, expect.cond),
                 .return_ => |ret| try children.append(self.allocator, ret.value),
                 .uninitialized, .crash, .checked_error => {},
             }
@@ -29433,9 +29445,9 @@ const BodyContext = struct {
                     try search.push(.{ .bind_pat = let_.pat });
                 },
                 .expr,
-                .expect,
                 .dbg,
                 => |expr| try search.push(.{ .expr = expr }),
+                .expect => |expect| try search.push(.{ .expr = expect.cond }),
                 .return_ => |ret| try search.push(.{ .expr = ret.value }),
                 .crash, .checked_error => {},
             }
@@ -29478,8 +29490,8 @@ const BodyContext = struct {
                 .comptime_value => |candidate| try search.push(.{ .expr = candidate.initializer }),
                 .nominal,
                 .dbg,
-                .expect,
                 => |child| try search.push(.{ .expr = child }),
+                .expect => |expect| try search.push(.{ .expr = expect.cond }),
                 .return_ => |ret| try search.push(.{ .expr = ret.value }),
                 .row_widen => |widen| try search.push(.{ .expr = widen.value }),
                 .expect_err => |expect_err| try search.push(.{ .expr = expect_err.msg }),
@@ -37214,7 +37226,10 @@ const BodyContext = struct {
                 .value = input.?.exprValue(),
             } }, .none),
             .dbg => return self.finishStatement(task, .{ .dbg = input.?.exprValue() }, .none),
-            .expect => return self.finishStatement(task, .{ .expect = input.?.exprValue() }, .none),
+            .expect => return self.finishStatement(task, .{ .expect = .{
+                .cond = input.?.exprValue(),
+                .message = try self.inlineExpectMessage(statement.source_region, ExprSite.read(statement.data.expect)),
+            } }, .none),
             .loop => {
                 const lowered = input.?.statementValue();
                 self.restoreSourceLocation(&task.saved);
@@ -39953,7 +39968,10 @@ const BodyContext = struct {
                     .tuple = child.exprValue(),
                     .elem_index = access.elem_index,
                 } }),
-                .expect => try self.withTypeData(task, .{ .expect = child.exprValue() }),
+                .expect => |cond| try self.withTypeData(task, .{ .expect = .{
+                    .cond = child.exprValue(),
+                    .message = try self.inlineExpectMessage(expr.source_region, ExprSite.read(cond)),
+                } }),
                 .dbg => try self.withTypeData(task, .{ .dbg = child.exprValue() }),
                 // A value lowered at the coercion's row produces the row
                 // itself; any other value is widened into it.
@@ -41787,6 +41805,21 @@ const BodyContext = struct {
     fn releaseStrTask(self: *BodyContext, task: *StrTask) void {
         task.parts.deinit(self.allocator);
         task.parts = .empty;
+    }
+
+    /// The failure message of the inline `expect` at `expect_region`, whose
+    /// condition is `cond`: built here, where the module's source is at
+    /// hand, so no later stage needs it.
+    fn inlineExpectMessage(self: *BodyContext, expect_region: base.Region, cond: ExprSite) Allocator.Error!DraftStringLiteralId {
+        const env = self.view.module_env;
+        const text = try Common.inlineExpectFailedMessage(
+            self.allocator,
+            env.module_name,
+            try self.sourceLocFor(expect_region),
+            env.getSource(checkedExpr(self.view, cond).source_region),
+        );
+        defer self.allocator.free(text);
+        return try self.addStringLiteral(text);
     }
 
     fn lowerStringLiteral(self: *BodyContext, id: base.StringLiteral.Idx) Allocator.Error!DraftStringLiteralId {

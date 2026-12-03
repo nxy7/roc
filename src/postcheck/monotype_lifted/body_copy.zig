@@ -209,7 +209,8 @@ const Copier = struct {
         for (0..span.len) |index| {
             switch (self.program.getStmt(GuardedList.at(self.program.stmtSpan(span), index))) {
                 .let_ => |binding| try self.child(binding.value),
-                .expr, .expect, .dbg => |value| try self.child(value),
+                .expr, .dbg => |value| try self.child(value),
+                .expect => |expect| try self.child(expect.cond),
                 .return_ => |ret| try self.child(ret.value),
                 .uninitialized, .crash, .checked_error => {},
             }
@@ -547,7 +548,8 @@ const Copier = struct {
                 try self.childExprs(loop.initial_values);
                 try self.child(loop.body);
             },
-            .nominal, .dbg, .expect => |value| try self.child(value),
+            .nominal, .dbg => |value| try self.child(value),
+            .expect => |expect| try self.child(expect.cond),
             .typed_boundary => |boundary| try self.child(boundary.value),
             .row_widen => |widen| try self.child(widen.value),
             .return_ => |ret| try self.child(ret.value),
@@ -653,7 +655,8 @@ const Copier = struct {
                     binding.pat = try self.ownPat(binding.pat);
                 },
                 .uninitialized => |*pat| pat.* = try self.ownPat(pat.*),
-                .expr, .expect, .dbg => |*value| value.* = taken.one(),
+                .expr, .dbg => |*value| value.* = taken.one(),
+                .expect => |*expect| expect.cond = taken.one(),
                 .return_ => |*ret| ret.value = taken.one(),
                 .crash, .checked_error => {},
             }
@@ -770,7 +773,8 @@ const Copier = struct {
                 loop.initial_values = try self.takeExprs(&taken, loop.initial_values);
                 loop.body = taken.one();
             },
-            .nominal, .dbg, .expect => |*value| value.* = taken.one(),
+            .nominal, .dbg => |*value| value.* = taken.one(),
+            .expect => |*expect| expect.cond = taken.one(),
             .typed_boundary => |*boundary| boundary.value = taken.one(),
             .row_widen => |*widen| widen.value = taken.one(),
             .return_ => |*ret| ret.value = taken.one(),

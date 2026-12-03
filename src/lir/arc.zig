@@ -9570,6 +9570,7 @@ const ArcTest = struct {
     fn expectStmt(self: *ArcTest, condition: LIR.LocalId, next: LIR.CFStmtId) Allocator.Error!LIR.CFStmtId {
         return try self.store.addCFStmt(.{ .expect = .{
             .condition = condition,
+            .message = try self.store.insertString("expect failed"),
             .next = next,
         } }, .test_fixture);
     }

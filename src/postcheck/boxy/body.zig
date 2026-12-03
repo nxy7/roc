@@ -138,7 +138,8 @@ pub const Task = union(enum) {
     finish_str: struct { count: u32 },
     finish_eq: struct { negated: bool, operand: TypeId },
     /// Pop a Bool and check it as an `expect`.
-    finish_expect: ExprId,
+    /// The expect's failure message (`inlineExpectMessage`).
+    finish_expect: base.StringLiteral.Idx,
     /// Pop the condition of if-branch `index` of `expr`.
     /// A null `join` is a construct in tail position: each branch returns.
     if_test: struct { expr: ExprId, index: u32, join: ?LIR.JoinPointId, merge: ?MergeId },
@@ -3885,9 +3886,9 @@ pub const Builder = struct {
             .finish_list => |expr| try self.finishList(expr),
             .finish_str => |str| try self.finishStr(str.count),
             .finish_eq => |eq| try self.finishEq(eq.negated, eq.operand),
-            .finish_expect => {
+            .finish_expect => |message| {
                 const cond = self.popValue();
-                try self.emitLinear(.{ .expect = .{ .condition = cond, .site = try self.expectSite(), .next = undefined } });
+                try self.emitLinear(.{ .expect = .{ .condition = cond, .message = message, .site = try self.expectSite(), .next = undefined } });
                 try self.pushValue(try self.unitValue());
             },
             .if_test => |test_| try self.ifTest(test_.expr, test_.index, test_.join, test_.merge),
@@ -3914,6 +3915,21 @@ pub const Builder = struct {
             result[index] = self.popValue();
         }
         return result;
+    }
+
+    /// The failure message of the inline `expect` at `expect_region`, whose
+    /// condition is `cond`: built here, where the module's source is at
+    /// hand, so no backend needs it.
+    fn inlineExpectMessage(self: *Builder, expect_region: base.Region, cond: ExprId) Allocator.Error!base.StringLiteral.Idx {
+        const env = self.view.view.module_env;
+        const text = try @import("../common.zig").inlineExpectFailedMessage(
+            self.allocator,
+            env.module_name,
+            self.program.sourceLoc(self.module, expect_region),
+            env.getSource(self.bodies().exprRegion(cond)),
+        );
+        defer self.allocator.free(text);
+        return try self.store.insertString(text);
     }
 
     pub fn expectSite(self: *Builder) Allocator.Error!?LIR.ExpectSiteId {
@@ -4332,7 +4348,7 @@ pub const Builder = struct {
             // never lowered, and the expression is `{}`.
             .expect => |cond| switch (self.inlineExpectMode()) {
                 .run => {
-                    try self.push(.{ .finish_expect = expr_id });
+                    try self.push(.{ .finish_expect = try self.inlineExpectMessage(self.bodies().exprRegion(expr_id), cond) });
                     try self.push(.{ .expr = cond });
                 },
                 .omit => try self.pushValue(try self.unitValue()),
@@ -11530,7 +11546,7 @@ pub const Builder = struct {
             .expect => |cond| switch (self.inlineExpectMode()) {
                 .run => {
                     try self.push(.discard);
-                    try self.push(.{ .finish_expect = cond });
+                    try self.push(.{ .finish_expect = try self.inlineExpectMessage(stmt.source_region, cond) });
                     try self.push(.{ .expr = cond });
                 },
                 .omit => {},

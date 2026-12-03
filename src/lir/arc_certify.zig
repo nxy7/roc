@@ -8147,6 +8147,7 @@ test "certify accepts a payload borrow used while the owner is live" {
     const result_assign = try f.assignI64(result, release_pair);
     const use_field = try f.store.addCFStmt(.{ .expect = .{
         .condition = field,
+        .message = try f.store.insertString("expect failed"),
         .next = result_assign,
     } }, .test_fixture);
     const field_read = try f.store.addCFStmt(.{ .assign_ref = .{
@@ -8179,6 +8180,7 @@ test "certify flags a payload borrow used after the owner dies" {
     const result_assign = try f.assignI64(result, ret);
     const use_field = try f.store.addCFStmt(.{ .expect = .{
         .condition = field,
+        .message = try f.store.insertString("expect failed"),
         .next = result_assign,
     } }, .test_fixture);
     const release_pair = try f.decrefStmt(pair, f.pair_str, use_field);
@@ -8215,6 +8217,7 @@ test "certify flags an incref-restored payload borrow only when over-released" {
     const result_assign = try f.assignI64(result, ret);
     const use_field = try f.store.addCFStmt(.{ .expect = .{
         .condition = field,
+        .message = try f.store.insertString("expect failed"),
         .next = result_assign,
     } }, .test_fixture);
     const release_field = try f.decrefStmt(field, .str, use_field);
@@ -8320,6 +8323,7 @@ test "certify accepts a borrowed parameter used without RC statements" {
     const result_assign = try f.assignI64(result, ret);
     const use_param = try f.store.addCFStmt(.{ .expect = .{
         .condition = param,
+        .message = try f.store.insertString("expect failed"),
         .next = result_assign,
     } }, .test_fixture);
     _ = try f.addProc(&.{param}, use_param, .i64);
@@ -8340,6 +8344,7 @@ test "certify preserves borrowed parameter lifetime through an owned alias join"
     const release_replacement = try f.decrefStmt(alias, .str, result_assign);
     const use_param = try f.store.addCFStmt(.{ .expect = .{
         .condition = param,
+        .message = try f.store.insertString("expect failed"),
         .next = release_replacement,
     } }, .test_fixture);
     const replace_alias = try f.assignStr(alias, use_param);
@@ -8974,6 +8979,7 @@ test "certify preserves payload lender when retained holder crosses join" {
     const result_assign = try f.assignI64(result, ret);
     const use_field = try f.store.addCFStmt(.{ .expect = .{
         .condition = field,
+        .message = try f.store.insertString("expect failed"),
         .next = result_assign,
     } }, .test_fixture);
     const release_holder = try f.decrefStmt(retained_holder, f.pair_str, use_field);
@@ -9330,6 +9336,7 @@ test "certify preserves an owned payload's dormant lender across a join" {
     const result_assign = try f.assignI64(result, release_owner);
     const use_field = try f.store.addCFStmt(.{ .expect = .{
         .condition = field,
+        .message = try f.store.insertString("expect failed"),
         .next = result_assign,
     } }, .test_fixture);
     const release_surplus = try f.decrefStmt(field, .str, use_field);
@@ -9366,6 +9373,7 @@ test "certify preserves a holder alternative to a payload lender across a join" 
     const result_assign = try f.assignI64(result, release_holder);
     const use_field = try f.store.addCFStmt(.{ .expect = .{
         .condition = field,
+        .message = try f.store.insertString("expect failed"),
         .next = result_assign,
     } }, .test_fixture);
     const release_owner = try f.decrefStmt(owner, f.pair_str, use_field);
@@ -9406,6 +9414,7 @@ test "a fully claimed holder does not keep a stale alias live across a join" {
     const result_assign = try f.assignI64(result, ret);
     const use_stale_payload = try f.store.addCFStmt(.{ .expect = .{
         .condition = payload,
+        .message = try f.store.insertString("expect failed"),
         .next = result_assign,
     } }, .test_fixture);
     const join_id = f.freshJoinPointId();
@@ -9474,6 +9483,7 @@ test "certify rejects a join value after every dormant lifetime alternative dies
     const result_assign = try f.assignI64(result, ret);
     const use_field = try f.store.addCFStmt(.{ .expect = .{
         .condition = field,
+        .message = try f.store.insertString("expect failed"),
         .next = result_assign,
     } }, .test_fixture);
     const release_holder = try f.decrefStmt(holder, f.pair_str, use_field);
@@ -9523,6 +9533,7 @@ test "certify preserves deep ABI lender when join body releases retained interme
     const result_assign = try f.assignI64(result, ret);
     const use_inner_field = try f.store.addCFStmt(.{ .expect = .{
         .condition = inner_field,
+        .message = try f.store.insertString("expect failed"),
         .next = result_assign,
     } }, .test_fixture);
     const release_intermediate = try f.decrefStmt(retained_intermediate, f.pair_str, use_inner_field);
@@ -9580,7 +9591,7 @@ fn buildAliasLoop(f: *CertifyTest, comptime k: usize, injection: AliasLoopInject
     const ret = try f.ret(result);
     var exit_head = try f.assignI64(result, ret);
     if (injection == .use_after_release_on_exit) {
-        exit_head = try f.store.addCFStmt(.{ .expect = .{ .condition = locals[0], .next = exit_head } }, .test_fixture);
+        exit_head = try f.store.addCFStmt(.{ .expect = .{ .condition = locals[0], .message = try f.store.insertString("expect failed"), .next = exit_head } }, .test_fixture);
     }
     var index: usize = k;
     while (index > 0) {
@@ -11678,7 +11689,7 @@ fn certifySelectionRead(ownership: SelectionOwnership, released_first: enum { ne
         .a => try f.decrefStmt(s.list_b, s.list_layout, assign),
         .b => try f.decrefStmt(s.list_a, s.list_layout, assign),
     };
-    const read = try f.store.addCFStmt(.{ .expect = .{ .condition = selected, .next = tail } }, .test_fixture);
+    const read = try f.store.addCFStmt(.{ .expect = .{ .condition = selected, .message = try f.store.insertString("expect failed"), .next = tail } }, .test_fixture);
     const release = switch (released_first) {
         .neither => read,
         .a => try f.decrefStmt(s.list_a, s.list_layout, read),

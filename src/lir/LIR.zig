@@ -1775,6 +1775,12 @@ pub const CFStmt = union(enum) {
     },
     expect: struct {
         condition: LocalId,
+        /// What a failed inline expect reports through the host's
+        /// `roc_expect_failed`: where the `expect` is and what it says
+        /// (`expect failed at Main.roc:3:5: x == 3`), built by the lowering
+        /// that still had the module's source. Test-plan LIR reports through
+        /// `site` instead and never reads it.
+        message: StringLiteral.Idx,
         /// Present only in test-plan LIR. Other lowering modes retain the
         /// ordinary host notification behavior for a failed inline expect.
         site: ?ExpectSiteId = null,

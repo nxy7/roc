@@ -302,7 +302,7 @@ fn body(p: *Ast.Program, ids: PrefixIds, fn_id: Ast.FnId, symbol: u32, join: u32
     _ = try expr(p, ty, .{ .break_ = value });
     _ = try expr(p, ty, .{ .break_ = null });
     _ = try expr(p, ty, .{ .dbg = value });
-    _ = try expr(p, ty, .{ .expect = value });
+    _ = try expr(p, ty, .{ .expect = .{ .cond = value, .message = text } });
     _ = try expr(p, ty, .{ .crash = text });
     const result = try expr(p, ty, .{ .block = .{ .statements = statements, .final_expr = joined } });
     var patch = p.getFn(fn_id);

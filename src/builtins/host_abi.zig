@@ -167,6 +167,8 @@ pub const RocOps = extern struct {
     /// The bytes are non-null but not guaranteed to be null-terminated.
     roc_dbg: *const fn (*RocOps, [*]const u8, usize) callconv(.c) void,
     /// Called when an inline `expect` fails, with the UTF-8 message bytes and length.
+    /// The message names the `expect`'s file, line and column, and quotes its
+    /// condition on one line: `expect failed at Main.roc:3:5: x == 3`.
     roc_expect_failed: *const fn (*RocOps, [*]const u8, usize) callconv(.c) void,
     /// Called when the Roc program crashes (e.g. integer overflow), with the UTF-8 message
     /// bytes and length. The host must stop execution of the Roc program and never return to

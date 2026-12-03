@@ -2681,6 +2681,7 @@ pub fn BodyCloner(comptime Rewriter: type) type {
                 } },
                 .expect => |s| .{ .expect = .{
                     .condition = try self.mapLocal(s.condition),
+                    .message = s.message,
                     .site = s.site,
                     .next = s.next,
                 } },

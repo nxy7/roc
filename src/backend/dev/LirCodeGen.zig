@@ -21535,7 +21535,7 @@ pub fn LirCodeGen(comptime machine_abi: Abi) type {
                                 try self.emitCmpImm(widths.word_width, cond_reg, 0);
                                 const skip_patch = try self.emitJumpIfNotEqual();
                                 self.codegen.freeGeneral(cond_reg);
-                                try self.emitRocExpectFailed();
+                                try self.emitRocExpectFailed(self.store.getString(expect_stmt.message));
                                 try self.codegen.patchJump(skip_patch, self.codegen.currentOffset());
                             }
                             try work.append(wa, .{ .node = expect_stmt.next });
@@ -22798,12 +22798,12 @@ pub fn LirCodeGen(comptime machine_abi: Abi) type {
             try self.callBuiltin(&builder, .expect_err_str);
         }
 
-        fn emitRocExpectFailed(self: *Self) Allocator.Error!void {
+        fn emitRocExpectFailed(self: *Self, message: []const u8) Allocator.Error!void {
             // Stamp the failing statement's region/location before the call,
             // exactly as for crashes, so compile-time expect failures resolve
             // their declaring module (the host consumes the pending location
             // per expect event; see CompileTimeHost.rocExpectFailed).
-            try self.emitRocStaticMessageCall(.roc_expect_failed, "expect failed");
+            try self.emitRocStaticMessageCall(.roc_expect_failed, message);
         }
 
         /// Emit a `roc_crashed` call with a static message.

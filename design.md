@@ -23868,7 +23868,9 @@ Nothing a module emits depends on a module that imports it:
   rows (Sealed Result Rows), so no caller's instantiation reaches a body;
   every template's body and its dictionary entry are emitted, since another
   module may call a template or pack it as a function value, and the
-  entries of its registered methods and its `??` defaults with them, and
+  entries of its registered methods and its `??` defaults with them (those a
+  published type or a construction names; one beside a field whose type is a
+  mistake may have neither, and then no scheme and no use), and
   for the Builtin module the integer list workers of its `List` templates
   (Pre-Specialized Integer List Workers); the
   wrappers of its `expect` and REPL roots are not, since nothing reaches them

@@ -7099,8 +7099,9 @@ pub fn run(allocator: Allocator, input: Input) Allocator.Error!Output {
 /// Queue every worker a library unit's module defines for other objects:
 /// each template and its dictionary entry (a template is a function value
 /// wherever another module names it, and a method wherever one dispatches
-/// to it), each `??` default expression, and the entry of inspection's use
-/// of each override that takes evidence (design.md "Per-Module Output").
+/// to it), each `??` default expression with a published scheme, and the
+/// entry of inspection's use of each override that takes evidence (design.md
+/// "Per-Module Output").
 /// Finish this closure and publish its exports before lowering command roots,
 /// whose private helpers are not an interface for importers.
 fn seedUnitWorkers(program: *Program) Allocator.Error!void {
@@ -7172,8 +7173,12 @@ fn seedUnitWorkers(program: *Program) Allocator.Error!void {
             if (program.worker(worker).imported) continue;
             _ = try program.methodEntryWorker(worker);
         }
-        for (view.bodies().defaultExprs()) |default| {
-            _ = try program.defaultWorker(view.index, @fromBackingInt(default));
+        // A default no published type or construction names has no scheme and
+        // no use, such as one beside a field whose type is a mistake.
+        for (view.view.checked_procedure_templates.default_schemes.items()) |scheme| {
+            const expr: ExprId = @fromBackingInt(scheme.expr_node);
+            if (try program.hasError(view.index, view.bodies().exprType(expr))) continue;
+            _ = try program.defaultWorker(view.index, expr);
         }
         try seedStoredValueWorkers(program, view, &stored_value_workers);
     }

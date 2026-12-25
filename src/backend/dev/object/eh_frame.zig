@@ -178,13 +178,14 @@ pub const SavedRegisters = struct {
 };
 
 /// The frame an arm64 Mach-O compact unwind encoding (`__compact_unwind`)
-/// describes, as libunwind reads it: in FRAME mode, the frame pointer
-/// points at the saved frame pointer and link register, and the register
-/// pairs the encoding names sit below them, x19 to x28 then d8 to d15, the
-/// first of each pair above the second; in FRAMELESS mode, the stack
-/// pointer sits the encoded size below the CFA and the return address is
-/// in the link register. A compact encoding describes the function's body,
-/// not its prologue or epilogue, and so does the row made from it.
+/// describes: in FRAME mode, the frame pointer points at the saved frame
+/// pointer and link register, and the register pairs the encoding names sit
+/// below them; in FRAMELESS mode, the stack pointer sits the encoded size
+/// below the CFA, the return address is in the link register, and the pairs
+/// sit right below the CFA. Either way the pairs are in one order, x19 to x28
+/// then d8 to d15, the first of each pair above the second. A compact encoding
+/// describes the function's body, not its prologue or epilogue, and so does
+/// the row made from it.
 pub const Compact = struct {
     state: FrameState,
     saved: SavedRegisters,
@@ -205,32 +206,31 @@ pub const CompactArm64Mode = enum(u4) {
 /// The frame an arm64 compact unwind encoding in FRAME or FRAMELESS mode
 /// describes; any other is `UnsupportedEhFrame`.
 pub fn compactArm64(encoding: u32) ReadError!Compact {
-    const pairs = encoding & 0xf1f;
     switch (CompactArm64Mode.of(encoding)) {
-        .frame => {
-            var saved: SavedRegisters = .{};
-            var offset: i32 = -24;
-            for ([_]u8{ 19, 21, 23, 25, 27, 72, 74, 76, 78 }, [_]u32{ 0x1, 0x2, 0x4, 0x8, 0x10, 0x100, 0x200, 0x400, 0x800 }) |first, bit| {
-                if (pairs & bit == 0) continue;
-                saved.append(.{ .reg = first, .cfa_offset = offset });
-                saved.append(.{ .reg = first + 1, .cfa_offset = offset - 8 });
-                offset -= 16;
-            }
-            return .{
-                .state = .{ .cfa_base = .fp, .cfa_offset = 16, .fp = .{ .at_cfa = -16 }, .ra = .{ .at_cfa = -8 }, .callee_saved = true },
-                .saved = saved,
-            };
+        .frame => return .{
+            .state = .{ .cfa_base = .fp, .cfa_offset = 16, .fp = .{ .at_cfa = -16 }, .ra = .{ .at_cfa = -8 }, .callee_saved = true },
+            .saved = compactArm64Pairs(encoding, -24),
         },
-        .frameless => {
-            if (pairs != 0) return error.UnsupportedEhFrame;
-            const size: i32 = @intCast(16 * ((encoding >> 12) & 0xfff));
-            return .{
-                .state = .{ .cfa_base = .sp, .cfa_offset = size, .fp = .same, .ra = .same, .callee_saved = false },
-                .saved = .{},
-            };
+        .frameless => return .{
+            .state = .{ .cfa_base = .sp, .cfa_offset = @intCast(16 * ((encoding >> 12) & 0xfff)), .fp = .same, .ra = .same, .callee_saved = true },
+            .saved = compactArm64Pairs(encoding, -8),
         },
         .dwarf, _ => return error.UnsupportedEhFrame,
     }
+}
+
+/// The registers an arm64 compact unwind encoding says are saved, the first
+/// at `first_offset` from the CFA and each next one 8 bytes below.
+fn compactArm64Pairs(encoding: u32, first_offset: i32) SavedRegisters {
+    var saved: SavedRegisters = .{};
+    var offset = first_offset;
+    for ([_]u8{ 19, 21, 23, 25, 27, 72, 74, 76, 78 }, [_]u32{ 0x1, 0x2, 0x4, 0x8, 0x10, 0x100, 0x200, 0x400, 0x800 }) |first, bit| {
+        if (encoding & bit == 0) continue;
+        saved.append(.{ .reg = first, .cfa_offset = offset });
+        saved.append(.{ .reg = first + 1, .cfa_offset = offset - 8 });
+        offset -= 16;
+    }
+    return saved;
 }
 
 /// The x86_64 System V callee-saved slots are fixed regardless of the frame

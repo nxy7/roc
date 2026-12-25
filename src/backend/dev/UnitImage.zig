@@ -4557,6 +4557,47 @@ test "an arm64 Mach-O object's compact unwind entries become FDEs in its image" 
     try std.testing.expectEqual(eh_frame.Rule.same, leaf.regs[30]);
 }
 
+test "an arm64 frameless function's saved registers are read from its compact unwind entry" {
+    const allocator = std.testing.allocator;
+    // What LLVM emits for a function that calls nothing and saves registers:
+    // no frame pointer, 48 bytes of stack, x19 to x22 and d8 and d9 saved at
+    // its top (`stp d9, d8, [sp, #-48]!`, `stp x22, x21, [sp, #16]`,
+    // `stp x20, x19, [sp, #32]`).
+    const text = words(&.{ ret_instruction, ret_instruction });
+    var compact: [32]u8 = @splat(0);
+    std.mem.writeInt(u32, compact[8..12], 8, .little);
+    std.mem.writeInt(u32, compact[12..16], @as(u32, @backingInt(eh_frame.CompactArm64Mode.frameless)) << 24 | (3 << 12) | 0x103, .little);
+    const object = try TestMachObject.encode(allocator, &.{
+        .{ .segname = "__TEXT", .sectname = "__text", .bytes = &text, .flags = S_ATTR_PURE_INSTRUCTIONS },
+        .{ .segname = "__LD", .sectname = "__compact_unwind", .bytes = &compact, .@"align" = 3 },
+    }, &.{
+        .{ .name = "_leaf", .section = 1, .value = 0, .external = true },
+    }, &.{
+        .{ .section = 2, .offset = 0, .symbol = 1, .type = ARM64_RELOC_UNSIGNED, .pcrel = false, .length = 3 },
+    });
+    defer allocator.free(object);
+    const image = try build(allocator, &.{object}, .{ .keep_debug = false, .atoms = .whole });
+    defer allocator.free(image);
+    const records = (try View.init(image)).ehFrame();
+    var it: eh_frame.Iterator = .{ .bytes = records };
+    const fde = while (try it.next()) |record| switch (record.kind) {
+        .cie => {},
+        .fde => |fde| break fde,
+    } else return error.TestUnexpectedResult;
+
+    // The CFA is 48 above the stack pointer and the return address is in the
+    // link register. Each pair is below the one before it, the first right
+    // below the CFA, its first register above its second.
+    const leaf = try eh_frame.rowAt(records, fde, 4);
+    try std.testing.expectEqual(@as(u64, 31), leaf.cfa_reg);
+    try std.testing.expectEqual(@as(i64, 48), leaf.cfa_offset);
+    try std.testing.expectEqual(eh_frame.Rule.same, leaf.regs[29]);
+    try std.testing.expectEqual(eh_frame.Rule.same, leaf.regs[30]);
+    for ([_]usize{ 19, 20, 21, 22 }, 1..) |register, slot| {
+        try std.testing.expectEqual(eh_frame.Rule{ .at_cfa = -8 * @as(i32, @intCast(slot)) }, leaf.regs[register]);
+    }
+}
+
 test "a Mach-O debug section relocates text addresses by section" {
     const allocator = std.testing.allocator;
     const text = words(&.{ret_instruction});

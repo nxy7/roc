@@ -17411,6 +17411,20 @@ This inclusion is the whole of what widens a `Try`'s error row, and it happens
 only at a `?`: no other relation descends into the arguments of `Try`, which
 is an ordinary nominal type everywhere else in checking.
 
+A contribution with tags whose row ends in a RIGID variable, an annotation's
+`..others`, can gain no tag either, but it has a residual: the tags that
+annotation's caller chose. Into an UNANNOTATED result it is included by its
+heads through the same fresh spine, and the rigid becomes the result's
+residual tail (`Check.tryReturnTailIsRigid`). A lambda passed to a generic
+function, such as a database transaction's body, so composes a captured
+callback's `[DbErr(Str), ..others]` with its own `NotFound` into
+`[NotFound, DbErr(Str), ..others]`; equating the whole row instead would ask
+the rigid to hold NotFound. A result whose residual tail is anything else
+(closed, bounded, another rigid) cannot hold the caller's tags, and the
+contribution is reported against its own type. The body's own result follows
+the same rule. `src/check/test/rigid_tail_try_composition_test.zig` pins both
+sides, and `test/cli/RigidTailTryComposition.roc` runs them on every backend.
+
 A TAGLESS open contribution into an unannotated result becomes the result's
 residual tail. The composed row's heads never flow back into it, so a
 forwarded callback's error row stays the callback's own:

@@ -60264,11 +60264,15 @@ fn processReturnConstraints(self: *Self, env: *Env, lambda_idx: CIR.Expr.Idx, an
             // the result's row (design.md "Row Subsumption"). So is a row
             // ending in the result's own tail: that tail is already the
             // destination, and equating the rows would demand that the
-            // result list no tag the source lacks. A host-boundary row is the
-            // exception: it never widens, so it is equated with the result
-            // and a wider result is a mismatch (design.md "Row Joins").
+            // result list no tag the source lacks. A row ending in a rigid
+            // variable becomes an unannotated result's residual tail below:
+            // equating the rows would ask the rigid to hold the result's
+            // other tags. A host-boundary row is the exception: it never
+            // widens, so it is equated with the result and a wider result is
+            // a mismatch (design.md "Row Joins").
             const heads_alone = self.tryReturnTailGainsNoTag(gathered.tail, composed.err) or
-                self.types.sameClass(gathered.tail, self.tagRowTail(composed.err));
+                self.types.sameClass(gathered.tail, self.tagRowTail(composed.err)) or
+                (frame.expected_result == null and self.tryReturnTailIsRigid(gathered.tail));
             if (gathered.nested or (heads_alone and !gathered.host_fixed)) {
                 _ = try self.gatherTryReturnRow(root, true);
                 const projection = try self.projectTryReturnRow(gathered.tail, env, self.cir.store.getExprRegion(plan.expr));
@@ -60366,6 +60370,20 @@ fn processReturnConstraints(self: *Self, env: *Env, lambda_idx: CIR.Expr.Idx, an
             try self.checkProjectedTryReturn(composed_var, plan, projection.row, env, ctx);
         }
         tail = gathered.tail;
+        if (plan.relation == .projected and self.tryReturnTailIsRigid(tail)) {
+            // A rigid tail stands for the tags its annotation's caller chose,
+            // so a result whose residual tail is anything else cannot include
+            // the source. The report describes the contribution's own type,
+            // as a rejected projection's does.
+            const result = try self.runUnify(self.tagRowTail(composed.err), tail, env, &unifyOptionsForContext(ctx, .write_no_report));
+            if (!result.isAccepted()) {
+                const source_expr = if (plan.is_body) self.resultValueExpr(plan.expr) else plan.expr;
+                const source = ModuleEnv.varFrom(source_expr);
+                _ = try self.appendTypeMismatch(composed_var, source, self.mismatchContext(ctx, source));
+                try self.markErroneousValueExpr(source_expr);
+            }
+            continue;
+        }
         if ((try self.unifyReturnContribution(self.tagRowTail(composed.err), tail, env, ctx)).isProblem()) {
             try self.markErroneousValueExpr(plan.expr);
         }
@@ -60406,6 +60424,13 @@ fn tryReturnTailGainsNoTag(self: *Self, tail: Var, composed_err: Var) bool {
         .flex => resolved.desc.flags.bounded_row_ext and !self.types.sameVariable(self.tagRowTail(composed_err), tail),
         .alias, .rigid, .field_presence, .err => false,
     };
+}
+
+/// Whether a `?` source row ending in `tail` ends in a rigid variable, an
+/// annotation's `..others`: a residual that unification can add no tag to
+/// (design.md "Try Return-Row Composition").
+fn tryReturnTailIsRigid(self: *Self, tail: Var) bool {
+    return self.types.resolveVar(tail).desc.content == .rigid;
 }
 
 /// Open a fixpoint for a frame that generalizes at `rank`, returning its index.

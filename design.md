@@ -28073,6 +28073,13 @@ being lowered instantiates in that body's context, sharing the cells its scope
 binds; one carried as evidence from the edge that selected the target in
 another body instantiates in a fresh context of its recording module, and is
 part of the input that keys a `where`-requirement relation's replay summary.
+The live cells of a body's own substitution become readable by other bodies
+only when the coordinator commits that body, and a lane lowers its next body
+before then. The memo of evidence derived at a site outlives one body, so it
+records only self-contained evidence: evidence that names no local procedure,
+no local procedure context, and no substitution its body recorded. A resolved
+callable vector needs no such rule: only a request carrying the same recorded
+substitution reads it back.
 
 An independent use of shared evidence (an inferred requirement used at more
 than one type) carries the slot's substitution only when a recorded

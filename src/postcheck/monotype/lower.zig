@@ -2262,6 +2262,15 @@ fn specEvidenceSelfContained(entry: SpecEvidence) bool {
     };
 }
 
+/// Whether every entry of `vector` is self-contained
+/// (`specEvidenceSelfContained`), so another body can lower with it. A lane
+/// lowers its next body before the coordinator commits its last one, so an
+/// evidence memo that outlives a body holds only such vectors.
+fn specEvidenceVectorSelfContained(vector: []const SpecEvidence) bool {
+    for (vector) |entry| if (!specEvidenceSelfContained(entry)) return false;
+    return true;
+}
+
 /// Whether materialized evidence selects a local procedure, as a target or
 /// anywhere in a target's nested evidence and callable contracts.
 fn specEvidenceSelectsLocalProc(entry: SpecEvidence) bool {
@@ -5449,25 +5458,6 @@ const RequirementVariablesKey = struct {
     params: usize,
 };
 
-/// Whether evidence names a local procedure context anywhere, which belongs
-/// to the context that selected it.
-fn evidenceVectorHasLocalProcContext(vector: []const SpecEvidence) bool {
-    for (vector) |entry| {
-        switch (entry) {
-            .target => |target| {
-                if (target.local_proc_context != null) return true;
-                switch (target.nested) {
-                    .resolved => |nested| if (evidenceVectorHasLocalProcContext(nested)) return true,
-                    .synthesize => {},
-                }
-            },
-            .structural, .from_callable, .from_scheme, .unreachable_value, .checked_error => {},
-        }
-        if (evidenceVectorHasLocalProcContext(evidenceCallableContracts(entry))) return true;
-    }
-    return false;
-}
-
 /// `Builder.const_evidence_memo`'s key: an evidence chain's innermost vector
 /// and its frame count.
 const ConstEvidenceMemoKey = struct {
@@ -7097,7 +7087,8 @@ const Builder = struct {
     /// modules its storing module's values come from (`storedCodecEdge`).
     stored_codec_edges: std.AutoHashMapUnmanaged(StoredCodecEdgeKey, CheckedSpecStructuralEvidence) = .empty,
     /// Site evidence derived where it cannot depend on the lowering context
-    /// (`BodyContext.deriveSiteEvidenceVector`).
+    /// (`BodyContext.deriveSiteEvidenceVector`). Holds only self-contained
+    /// vectors (`specEvidenceVectorSelfContained`).
     site_evidence_memo: std.AutoHashMap(SiteEvidenceMemoKey, SiteEvidenceMemo),
     /// Whether a checked substitution span holds only ground types.
     checked_span_ground: std.AutoHashMap(CheckedSpanKey, bool),
@@ -11319,7 +11310,7 @@ const Builder = struct {
         const spec = &body_draft.sealed_template_specs.items[spec_index];
         if (spec.state != .deferred or spec.requires_local or spec.local_context_dependent or spec.codec_contract != null) return null;
         const evidence = spec.evidence orelse return null;
-        for (evidence) |entry| if (!specEvidenceSelfContained(entry)) return null;
+        if (!specEvidenceVectorSelfContained(evidence)) return null;
         const view = self.moduleForDigest(names.procTemplateModuleDigest(spec.template_ref));
         const template = view.templates.get(spec.template_ref.template);
         if (specJobCompletesOnCoordinator(template)) return null;
@@ -59405,7 +59396,7 @@ const BodyContext = struct {
         var contract: []const SpecEvidence = &.{};
         const vector = try self.deriveCheckedEvidenceVectorKeepingContract(schema, subst, site_view, refs, purpose, &contract);
         if (key) |shared| {
-            if (!evidenceVectorHasLocalProcContext(contract) and !evidenceVectorHasLocalProcContext(vector)) {
+            if (specEvidenceVectorSelfContained(contract) and specEvidenceVectorSelfContained(vector)) {
                 try self.builder.site_evidence_memo.put(shared, .{ .contract = contract, .vector = vector });
             }
         }
